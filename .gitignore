@@ -1,6 +1,6 @@
 /target/
 /dist/
-/assets/core/mihomo.exe
+/assets/core/
 *.wixpdb
 *.pdb
 *.log

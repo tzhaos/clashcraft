@@ -82,15 +82,17 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// cleanly even before the user imports their first subscription.
 #[must_use]
 pub const fn generate_minimal_fallback_yaml() -> &'static str {
-    "proxies: []\n\
-proxy-groups:\n\
-  - name: PROXY\n\
-    type: select\n\
-    proxies:\n\
-      - DIRECT\n\
-      - REJECT\n\
-rules:\n\
-  - MATCH,PROXY\n"
+    concat!(
+        "proxies: []\n",
+        "proxy-groups:\n",
+        "  - name: PROXY\n",
+        "    type: select\n",
+        "    proxies:\n",
+        "      - DIRECT\n",
+        "      - REJECT\n",
+        "rules:\n",
+        "  - MATCH,PROXY\n",
+    )
 }
 
 fn extract_top_level_key(line: &str) -> Option<&str> {
@@ -128,6 +130,7 @@ pub fn synthesize_runtime_yaml(
     controller_addr: &str,
     secret: &str,
 ) -> String {
+    let profile_yaml = profile_yaml.strip_prefix('\u{FEFF}').unwrap_or(profile_yaml);
     let mut filtered_lines = Vec::new();
     let mut skipping_block = false;
     let mut saw_doc_sep = false;
@@ -485,6 +488,17 @@ rules:
         assert!(out.contains("JP-01"));
         assert!(out.contains("DOMAIN-SUFFIX,google.com,PROXY"));
         assert_eq!(count_yaml_proxies(raw), 2);
+    }
+
+    #[test]
+    fn minimal_fallback_yaml_preserves_indentation_and_has_no_duplicate_top_keys() {
+        let fb = generate_minimal_fallback_yaml();
+        assert!(fb.contains("  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\n"));
+        let top_proxies_count = fb
+            .lines()
+            .filter(|l| *l == "proxies: []" || *l == "proxies:")
+            .count();
+        assert_eq!(top_proxies_count, 1);
     }
 
     #[test]

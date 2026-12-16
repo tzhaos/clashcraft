@@ -175,16 +175,18 @@ fn extract_bundle_exes_to_dir(zip_bytes: &[u8], target_dir: &Path) -> Result<(Pa
             continue;
         };
         let low = leaf.to_ascii_lowercase();
-        if !low.ends_with(".exe") {
-            continue;
-        }
-        let canonical_leaf = if low == "clashcraft.exe" {
-            main_exe_written = true;
-            "clashcraft.exe"
-        } else if low.contains("mihomo") {
-            "mihomo.exe"
-        } else {
-            continue;
+        let canonical_leaf = match low.as_str() {
+            "clashcraft.exe" => {
+                main_exe_written = true;
+                "clashcraft.exe"
+            }
+            "mihomo.exe" => "mihomo.exe",
+            "geoip.metadb" => "geoip.metadb",
+            "geosite.dat" => "geosite.dat",
+            "country.mmdb" => "country.mmdb",
+            "geoip.dat" => "geoip.dat",
+            _ if low.ends_with(".exe") && low.contains("mihomo") => "mihomo.exe",
+            _ => continue,
         };
 
         let cap = usize::try_from(entry.size())
@@ -338,15 +340,24 @@ pub fn deploy_verified_exe_to_dir(
                 write_atomic_bytes(&target_exe, &raw)
                     .map_err(|e| format!("Failed to write {}: {e}", target_exe.display()))?;
                 if let Some(src_dir) = path.parent() {
-                    let sidecar_core = src_dir.join("mihomo.exe");
-                    if sidecar_core.is_file()
-                        && let Ok(core_bytes) = fs::read(&sidecar_core)
-                    {
-                        total = total.saturating_add(u64::try_from(core_bytes.len()).unwrap_or(0));
-                        let dest_core = target_dir.join("mihomo.exe");
-                        write_atomic_bytes(&dest_core, &core_bytes).map_err(|e| {
-                            format!("Failed to write {}: {e}", dest_core.display())
-                        })?;
+                    for asset in [
+                        "mihomo.exe",
+                        "geoip.metadb",
+                        "geosite.dat",
+                        "country.mmdb",
+                        "geoip.dat",
+                    ] {
+                        let sidecar = src_dir.join(asset);
+                        if sidecar.is_file()
+                            && let Ok(asset_bytes) = fs::read(&sidecar)
+                        {
+                            total =
+                                total.saturating_add(u64::try_from(asset_bytes.len()).unwrap_or(0));
+                            let dest_asset = target_dir.join(asset);
+                            write_atomic_bytes(&dest_asset, &asset_bytes).map_err(|e| {
+                                format!("Failed to write {}: {e}", dest_asset.display())
+                            })?;
+                        }
                     }
                 }
                 Ok((target_exe, total))

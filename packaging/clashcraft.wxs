@@ -42,7 +42,11 @@
       </Component>
 
       <Component Id="BundledMihomoKernel" Guid="7B41E9C2-58D3-4A19-8E70-2F63B5A91C48">
-        <File Id="MihomoKernelExe" Source="$(var.MihomoExe)" Name="mihomo.exe" KeyPath="yes" />
+        <File Id="MihomoKernelExe" Source="$(var.CoreDir)\mihomo.exe" Name="mihomo.exe" KeyPath="yes" />
+        <File Id="BundledGeoipMetaDb" Source="$(var.CoreDir)\geoip.metadb" Name="geoip.metadb" />
+        <File Id="BundledGeositeDat" Source="$(var.CoreDir)\geosite.dat" Name="geosite.dat" />
+        <File Id="BundledCountryMmdb" Source="$(var.CoreDir)\country.mmdb" Name="country.mmdb" />
+        <File Id="BundledGeoipDat" Source="$(var.CoreDir)\geoip.dat" Name="geoip.dat" />
       </Component>
 
       <Component

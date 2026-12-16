@@ -16,10 +16,15 @@ param(
 $ErrorActionPreference = "Stop"
 $Workspace = Resolve-Path (Join-Path $PSScriptRoot "..")
 
-# Ensure built-in official Mihomo kernel is staged in assets/core/mihomo.exe
+# Ensure built-in official Mihomo kernel & offline GeoIP/GeoSite databases are staged in assets/core/
 & (Join-Path $PSScriptRoot "stage-mihomo.ps1")
-$MihomoExe = Join-Path $Workspace "assets\core\mihomo.exe"
-if (-not (Test-Path $MihomoExe)) { throw "Missing bundled Mihomo kernel: $MihomoExe" }
+$CoreDir = Join-Path $Workspace "assets\core"
+$MihomoExe = Join-Path $CoreDir "mihomo.exe"
+$CoreAssets = @("mihomo.exe", "geoip.metadb", "geosite.dat", "country.mmdb", "geoip.dat")
+foreach ($ca in $CoreAssets) {
+    $p = Join-Path $CoreDir $ca
+    if (-not (Test-Path $p)) { throw "Missing bundled core asset: $p" }
+}
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cargoToml = Get-Content (Join-Path $Workspace "Cargo.toml") -Raw
@@ -57,18 +62,22 @@ $SetupStubExe = Join-Path $TargetDir "release\clashcraft-setup.exe"
 if (-not (Test-Path $GuiExe)) { throw "Missing Release GUI binary: $GuiExe" }
 if (-not (Test-Path $SetupStubExe)) { throw "Missing Release Setup stub binary: $SetupStubExe" }
 
-# Also place mihomo.exe alongside target\release\clashcraft.exe so running from target\release works immediately
-Copy-Item $MihomoExe (Join-Path $TargetDir "release\mihomo.exe") -Force
+# Also place mihomo.exe + geodata alongside target\release\clashcraft.exe so running from target\release works immediately
+foreach ($ca in $CoreAssets) {
+    Copy-Item (Join-Path $CoreDir $ca) (Join-Path $TargetDir "release\$ca") -Force
+}
 
 $DistDir = Join-Path $Workspace "dist\release"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
-# 1. Portable ZIP (clashcraft.exe + built-in mihomo.exe + portable.txt)
+# 1. Portable ZIP (clashcraft.exe + built-in mihomo.exe + offline GeoIP/GeoSite + portable.txt)
 $StageDir = Join-Path $TargetDir "package-stage\ClashCraft-windows-$Arch"
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 Copy-Item $GuiExe (Join-Path $StageDir "clashcraft.exe")
-Copy-Item $MihomoExe (Join-Path $StageDir "mihomo.exe")
+foreach ($ca in $CoreAssets) {
+    Copy-Item (Join-Path $CoreDir $ca) (Join-Path $StageDir $ca)
+}
 
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText(
@@ -82,16 +91,16 @@ if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
 Write-Host ">>> Portable ZIP (with built-in Mihomo kernel): $ZipPath"
 
-# 2. Self-Contained SwiftUI Direct-EXE Setup (clashcraft.exe + mihomo.exe in SHA-256 Verified CCSETUP2 Overlay)
+# 2. Self-Contained SwiftUI Direct-EXE Setup (embeds the complete compressed ZIP bundle into CCSETUP2 Overlay)
 $SetupExePath = Join-Path $DistDir "ClashCraft-Setup-windows-$Arch.exe"
 if (Test-Path $SetupExePath) { Remove-Item -Force $SetupExePath }
 $packProc = Start-Process -FilePath $SetupStubExe `
-    -ArgumentList @("--pack-setup", $SetupStubExe, $GuiExe, $SetupExePath, $MihomoExe) `
+    -ArgumentList @("--pack-setup", $SetupStubExe, $ZipPath, $SetupExePath) `
     -Wait -PassThru
 if ($packProc.ExitCode -ne 0 -or -not (Test-Path $SetupExePath)) {
     throw "clashcraft-setup --pack-setup failed (exit code $($packProc.ExitCode))"
 }
-Write-Host ">>> SwiftUI Direct-EXE Setup (with built-in Mihomo kernel): $SetupExePath"
+Write-Host ">>> SwiftUI Direct-EXE Setup (with built-in Mihomo kernel + offline Geodata): $SetupExePath"
 
 # 3. Optional Enterprise Windows Installer MSI via WiX v4/v5 (bundling clashcraft.exe + mihomo.exe)
 $BuiltArtifacts = @($SetupExePath, $ZipPath)
@@ -108,7 +117,7 @@ if ($null -ne $WixCmd) {
         -arch $WixArch `
         -d "ProductVersion=$MsiVersion" `
         -d "GuiExe=$GuiExe" `
-        -d "MihomoExe=$MihomoExe" `
+        -d "CoreDir=$CoreDir" `
         -d "AppIcon=$AppIcon" `
         -o $MsiPath
     if ($LASTEXITCODE -ne 0) { throw "wix build failed" }

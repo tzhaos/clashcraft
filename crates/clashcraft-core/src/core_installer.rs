@@ -7,6 +7,51 @@ use std::process::{Command, Stdio};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Offline GeoIP & GeoSite database filenames shipped alongside `mihomo.exe`.
+pub const BUNDLED_GEODATA_FILES: &[&str] = &[
+    "geoip.metadb",
+    "geosite.dat",
+    "country.mmdb",
+    "geoip.dat",
+];
+
+/// Copies any bundled offline GeoIP/GeoSite database files sitting alongside `core_exe` (or in the
+/// bundled core directory) into `data_dir` if not yet present, so `GEOIP` / `GEOSITE` rules start
+/// in milliseconds completely offline without attempting to download from GitHub on first launch.
+pub fn ensure_bundled_geodata_seeded(core_exe: &Path, data_dir: &Path) {
+    let _ = fs::create_dir_all(data_dir);
+    let mut search_dirs = Vec::new();
+    if let Some(parent) = core_exe.parent() {
+        search_dirs.push(parent.to_path_buf());
+    }
+    for cand in bundled_core_candidates() {
+        if let Some(parent) = cand.parent()
+            && !search_dirs.iter().any(|d| same_path_ci(d, parent))
+        {
+            search_dirs.push(parent.to_path_buf());
+        }
+    }
+
+    for &file_name in BUNDLED_GEODATA_FILES {
+        let dest = data_dir.join(file_name);
+        if dest.metadata().is_ok_and(|m| m.is_file() && m.len() > 64) {
+            continue;
+        }
+        for dir in &search_dirs {
+            let src = dir.join(file_name);
+            if src.metadata().is_ok_and(|m| m.is_file() && m.len() > 64) {
+                let tmp = data_dir.join(format!("{file_name}.tmp.{}", std::process::id()));
+                if fs::copy(&src, &tmp).is_ok() {
+                    let _ = fs::rename(&tmp, &dest);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                }
+                break;
+            }
+        }
+    }
+}
+
 /// Verified `mihomo` binary location and reported version string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoreProbeResult {
