@@ -838,9 +838,7 @@ fn render_xcode_lcd_activity_pill(
     );
 
     let dot_x = rect.min.x + 13.0;
-    let is_busy = host.busy_label.is_some()
-        || host.core_downloading
-        || matches!(host.core_state, CoreState::Starting);
+    let is_busy = host.busy_label.is_some() || matches!(host.core_state, CoreState::Starting);
     if is_busy {
         paint_swift_spinner(ui, p, Pos2::new(dot_x, rect.center().y), 5.6, theme.accent);
     } else {
@@ -892,11 +890,7 @@ fn render_xcode_lcd_activity_pill(
                 }
                 CoreState::Starting => tr("Starting proxy core...").to_owned(),
                 CoreState::Stopped => {
-                    if host.core_probe.is_none() {
-                        tr("Mihomo Kernel Required").to_owned()
-                    } else {
-                        format!("{} · :{}", tr("Core Stopped"), host.settings.mixed_port)
-                    }
+                    format!("{} · :{}", tr("Core Stopped"), host.settings.mixed_port)
                 }
                 CoreState::Error(e) => e.clone(),
             }

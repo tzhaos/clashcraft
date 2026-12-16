@@ -46,10 +46,10 @@
 	Active Sockets	活跃连接数
 	Mixed Port	混合端口
 	Mixed Port {0}	混合端口 {0}
-	Mihomo Kernel Required	需要安装 Mihomo 代理内核
-	Download the official Mihomo (Clash Meta) core automatically, or select an existing local mihomo.exe binary.	一键自动下载官方 Mihomo (Clash Meta) 核心，或导入本地已有的 mihomo.exe 可执行文件。
-	Download Official Mihomo	下载官方 Mihomo 内核
-	Import Local mihomo.exe...	导入本地 mihomo.exe...
+	Built-in Kernel	内置内核
+	Restore Built-in	恢复内置内核
+	Restored built-in Mihomo kernel	已切换回内置 Mihomo 内核
+	Built-in Mihomo kernel binary was not found.	未找到内置 Mihomo 内核可执行文件。
 	Kernel & Gateway	内核与网关
 	Allow LAN Connections	允许局域网设备连接
 	Share local mixed proxy port with phones and other LAN devices	允许同一局域网内的手机或其他设备连接代理端口
@@ -143,9 +143,7 @@
 	Proxy core started	代理内核已启动
 	Proxy core stopped	代理内核已停止
 	Validating core binary...	正在校验内核文件...
-	Downloading official Mihomo core...	正在下载官方 Mihomo 内核...
 	Mihomo core ready: {ver}	Mihomo 内核已就绪：{ver}
-	Mihomo core not installed yet. Download or import mihomo.exe first.	尚未安装 Mihomo 内核，请先下载或导入 mihomo.exe。
 	Start the proxy core before enabling System Proxy.	请先启动代理内核，再开启系统代理。
 	System Proxy enabled	已开启系统代理
 	System Proxy restored	已还原系统代理设置

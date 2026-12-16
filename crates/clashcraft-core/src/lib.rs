@@ -31,9 +31,8 @@ pub use api_client::{
     ClashApiClient, CoreConfigsSummary, percent_encode_path_segment, percent_encode_query_value,
 };
 pub use core_installer::{
-    CoreProbeResult, discover_existing_core, download_official_mihomo_core,
-    extract_mihomo_exe_from_zip, import_local_core, managed_core_path,
-    parse_mihomo_version_output, probe_core_binary, select_mihomo_windows_asset_url,
+    CoreProbeResult, bundled_core_candidates, discover_existing_core, import_local_core,
+    is_bundled_core_path, managed_core_path, parse_mihomo_version_output, probe_core_binary,
 };
 pub use core_manager::{ClashCoreManager, CoreRunningInfo};
 pub use model::{

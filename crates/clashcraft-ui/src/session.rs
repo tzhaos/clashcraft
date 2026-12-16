@@ -22,9 +22,9 @@ use clashcraft_core::{
     CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, LogEntry, LogLevel,
     ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem, SystemProxyController,
     TrafficSample, WsStreamConfig, clear_runtime_state, default_clash_data_dir,
-    discover_existing_core, download_official_mihomo_core, generate_minimal_fallback_yaml,
-    import_local_core, import_local_yaml_profile, import_remote_profile, load_runtime_state,
-    load_settings_from_dir, probe_core_binary, save_runtime_state, save_settings_to_dir,
+    discover_existing_core, generate_minimal_fallback_yaml, import_local_core,
+    import_local_yaml_profile, import_remote_profile, load_runtime_state, load_settings_from_dir,
+    managed_core_path, probe_core_binary, save_runtime_state, save_settings_to_dir,
     stream_ws_text_frames, synthesize_runtime_yaml, update_remote_profile,
 };
 use parking_lot::Mutex;
@@ -199,7 +199,6 @@ pub struct ClashPanelHost {
     pub settings: ClashSettings,
     pub core_probe: Option<CoreProbeResult>,
     pub core_state: CoreState,
-    pub core_downloading: bool,
     pub busy_label: Option<String>,
     pub profiles: Vec<ProfileEntry>,
     pub proxies: ProxiesSnapshot,
@@ -233,7 +232,6 @@ pub struct ClashPanelHost {
     proxy_ctrl: SystemProxyController,
     active_secret: String,
     active_controller: String,
-    download_cancel: Option<Arc<AtomicBool>>,
     traffic_stream: Option<ManagedWsStream>,
     connections_stream: Option<ManagedWsStream>,
     logs_stream: Option<ManagedWsStream>,
@@ -257,7 +255,6 @@ impl ClashPanelHost {
             settings: ClashSettings::default(),
             core_probe: None,
             core_state: CoreState::Stopped,
-            core_downloading: false,
             busy_label: None,
             profiles: Vec::new(),
             proxies: ProxiesSnapshot::default(),
@@ -290,7 +287,6 @@ impl ClashPanelHost {
             proxy_ctrl: SystemProxyController::new(),
             active_secret: String::new(),
             active_controller: String::new(),
-            download_cancel: None,
             traffic_stream: None,
             connections_stream: None,
             logs_stream: None,
@@ -612,7 +608,7 @@ impl ClashPanelHost {
         });
     }
 
-    /// Validates and installs a user-selected local `mihomo.exe` off-thread.
+    /// Validates and installs a user-selected custom local `mihomo.exe` override off-thread.
     pub fn import_core_binary(&mut self, src_exe: PathBuf) {
         if self.isolated {
             return;
@@ -628,23 +624,18 @@ impl ClashPanelHost {
         });
     }
 
-    /// Downloads the official Windows x64 `mihomo` release ZIP from GitHub Releases off-thread.
-    pub fn download_official_core(&mut self) {
-        if self.isolated || self.core_downloading {
-            return;
+    /// Switches back from a custom overridden `mihomo.exe` to the built-in bundled kernel.
+    pub fn reset_to_bundled_core(&mut self) {
+        self.settings.core_path = None;
+        self.save_settings();
+        if !self.isolated {
+            let custom = managed_core_path(&self.data_dir);
+            if custom.is_file() {
+                let _ = fs::remove_file(custom);
+            }
+            self.probe_or_discover_core();
+            self.push_info(crate::i18n::tr("Restored built-in Mihomo kernel"));
         }
-        self.core_downloading = true;
-        self.busy_label = Some(crate::i18n::tr("Downloading official Mihomo core...").to_owned());
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.download_cancel = Some(Arc::clone(&cancel));
-        let data_dir = self.data_dir.clone();
-        let tx = self.tx.clone();
-        let waker = Arc::clone(&self.waker);
-        thread::spawn(move || {
-            let res = download_official_mihomo_core(&data_dir, &cancel);
-            let _ = tx.send(ClashEvent::CoreInstalled(res));
-            wake(&waker);
-        });
     }
 
     /// Starts the `mihomo` core off-thread using the active profile (or minimal fallback YAML).
@@ -654,7 +645,7 @@ impl ClashPanelHost {
             return;
         }
         let Some(core_exe) = self.resolved_core_path() else {
-            self.push_error(crate::i18n::tr("Mihomo core not installed yet. Download or import mihomo.exe first."));
+            self.push_error(crate::i18n::tr("Built-in Mihomo kernel binary was not found."));
             return;
         };
         let profile_yaml = self.load_active_profile_yaml();
@@ -1021,10 +1012,6 @@ impl ClashPanelHost {
 
     /// Deterministic shutdown & WinINet system proxy restoration fuse (invoked on exit, disable, and Drop).
     pub fn shutdown_and_restore(&mut self) {
-        if let Some(cancel) = self.download_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        self.core_downloading = false;
         self.stop_all_ws_streams();
         if !self.isolated {
             let _ = self.proxy_ctrl.disable_and_restore();
@@ -1120,8 +1107,12 @@ impl ClashPanelHost {
     fn apply_event(&mut self, ev: ClashEvent) {
         match ev {
             ClashEvent::CoreProbed(res) => {
-                if let Some(ref probe) = res {
-                    self.settings.core_path = Some(probe.path.clone());
+                // Keep `settings.core_path` as `None` when using the built-in bundled kernel so future
+                // ClashCraft upgrades automatically pick up the updated bundled `mihomo.exe`.
+                if let Some(ref probe) = res
+                    && probe.is_bundled
+                {
+                    self.settings.core_path = None;
                 }
                 self.core_probe = res;
                 if self.core_probe.is_some()
@@ -1133,13 +1124,11 @@ impl ClashPanelHost {
                 }
             }
             ClashEvent::CoreInstalled(res) => {
-                self.core_downloading = false;
-                self.download_cancel = None;
                 self.busy_label = None;
                 match res {
                     Ok(probe) => {
                         let ver = probe.version.clone();
-                        self.settings.core_path = Some(probe.path.clone());
+                        self.settings.core_path = (!probe.is_bundled).then(|| probe.path.clone());
                         self.core_probe = Some(probe);
                         self.save_settings();
                         self.push_success(crate::i18n::tr_fmt(

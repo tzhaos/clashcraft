@@ -45,7 +45,6 @@ pub enum SfIcon {
     Moon,
     Shield,
     Copy,
-    Download,
 }
 
 impl SfIcon {
@@ -77,7 +76,6 @@ impl SfIcon {
         Self::Moon,
         Self::Shield,
         Self::Copy,
-        Self::Download,
     ];
 
     #[must_use]
@@ -109,7 +107,6 @@ impl SfIcon {
             Self::Moon => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M14.9 12.8A6.2 6.2 0 0 1 7.2 5.1a6.2 6.2 0 1 0 7.7 7.7z" fill="none" stroke="#FFFFFF" stroke-width="1.45" stroke-linejoin="round"/></svg>"##,
             Self::Shield => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10 2.6l6.1 2.4v4.6c0 4.0-2.6 6.8-6.1 8.0-3.5-1.2-6.1-4.0-6.1-8.0V5.0L10 2.6z" fill="none" stroke="#FFFFFF" stroke-width="1.45" stroke-linejoin="round"/></svg>"##,
             Self::Copy => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="7.2" y="6.8" width="8.6" height="9.6" rx="1.6" fill="none" stroke="#FFFFFF" stroke-width="1.4"/><path d="M5.6 13.4H4.8c-.8 0-1.4-.6-1.4-1.4V4.8c0-.8.6-1.4 1.4-1.4h6.4c.8 0 1.4.6 1.4 1.4v.8" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/></svg>"##,
-            Self::Download => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10 3.4v9.2M6.5 9.4L10 12.9l3.5-3.5M4.2 15.8h11.6" fill="none" stroke="#FFFFFF" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
         }
     }
 }

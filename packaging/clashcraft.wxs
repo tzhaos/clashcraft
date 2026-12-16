@@ -41,6 +41,10 @@
         </File>
       </Component>
 
+      <Component Id="BundledMihomoKernel" Guid="7B41E9C2-58D3-4A19-8E70-2F63B5A91C48">
+        <File Id="MihomoKernelExe" Source="$(var.MihomoExe)" Name="mihomo.exe" KeyPath="yes" />
+      </Component>
+
       <Component
           Id="DesktopShortcutComponent"
           Guid="9C2D64A8-31F5-4B07-A862-7E49C1B35F10"

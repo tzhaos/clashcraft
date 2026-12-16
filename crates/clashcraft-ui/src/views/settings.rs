@@ -288,9 +288,13 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
             );
 
             let core_sub = match &host.core_probe {
+                Some(probe) if probe.is_bundled => {
+                    format!("{} · {}", probe.version, tr("Built-in Kernel"))
+                }
                 Some(probe) => format!("{} · {}", probe.version, probe.path.display()),
-                None => tr("Not installed").to_owned(),
+                None => tr("Built-in Kernel").to_owned(),
             };
+            let has_custom_override = host.settings.core_path.is_some();
             swift_form_row(
                 ui,
                 w,
@@ -304,24 +308,24 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                         tr("Replace mihomo.exe..."),
                         SwiftButtonStyle::Bordered,
                         Some(SfIcon::Folder),
-                        148.0,
-                        !host.core_downloading,
+                        144.0,
+                        true,
                         theme,
                     ) {
                         trigger_async_file_pick(ui.ctx(), FilePickTarget::CoreExe);
                     }
-                    if host.core_probe.is_none()
+                    if has_custom_override
                         && swift_button(
                             ui,
-                            tr("Download"),
-                            SwiftButtonStyle::Prominent,
-                            Some(SfIcon::Download),
-                            96.0,
-                            !host.core_downloading,
+                            tr("Restore Built-in"),
+                            SwiftButtonStyle::Bordered,
+                            None,
+                            108.0,
+                            true,
                             theme,
                         )
                     {
-                        host.download_official_core();
+                        host.reset_to_bundled_core();
                     }
                 },
             );

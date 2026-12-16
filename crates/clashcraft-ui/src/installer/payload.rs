@@ -1,5 +1,6 @@
 //! Self-contained PE overlay direct-EXE payload packer (`CCSETUP2`), SHA-256 verifier,
-//! atomic extractor, and clean uninstaller stub stripper (`#![forbid(unsafe_code)]`).
+//! atomic multi-binary extractor (`clashcraft.exe` + built-in `mihomo.exe`), and clean uninstaller
+//! stub stripper (`#![forbid(unsafe_code)]`).
 //!
 //! Overlay trailer layout appended to `clashcraft-setup.exe` (`48` bytes total footer):
 //! `[Deflate ZIP bytes: N] + [SHA-256 digest: 32 bytes] + [N as u64 LE: 8 bytes] + [b"CCSETUP2": 8 bytes]`
@@ -31,11 +32,12 @@ pub enum SetupPayloadSource {
     ExternalFile(PathBuf),
 }
 
-/// Packs `stub_exe` + Deflate-compressed `payload_path` (`clashcraft.exe` or `.zip`) + 48-byte
-/// SHA-256 verified `CCSETUP2` trailer atomically into `out_setup_exe`.
+/// Packs `stub_exe` + Deflate-compressed `payload_path` (`clashcraft.exe` or `.zip`) + optional
+/// built-in `mihomo_exe` sidecar + 48-byte SHA-256 verified `CCSETUP2` trailer into `out_setup_exe`.
 pub fn pack_embedded_setup_exe(
     stub_exe: &Path,
     payload_path: &Path,
+    mihomo_exe: Option<&Path>,
     out_setup_exe: &Path,
 ) -> Result<u64, String> {
     let stub_bytes = fs::read(stub_exe)
@@ -50,10 +52,22 @@ pub fn pack_embedded_setup_exe(
         return Err("Installer payload cannot be empty".to_owned());
     }
 
-    let zip_bytes = if is_zip_stream_with_exe(&raw_payload) {
+    let mihomo_bytes = match mihomo_exe {
+        Some(p) => {
+            let b = fs::read(p)
+                .map_err(|e| format!("Failed to read bundled mihomo.exe {}: {e}", p.display()))?;
+            if b.is_empty() {
+                return Err(format!("Bundled mihomo.exe is empty: {}", p.display()));
+            }
+            Some(b)
+        }
+        None => None,
+    };
+
+    let zip_bytes = if mihomo_bytes.is_none() && is_zip_stream_with_exe(&raw_payload) {
         raw_payload
     } else {
-        compress_exe_to_zip_bytes(&raw_payload)?
+        compress_bundle_to_zip_bytes(&raw_payload, mihomo_bytes.as_deref())?
     };
 
     let zip_len =
@@ -82,16 +96,31 @@ pub fn pack_embedded_setup_exe(
     Ok(total_len)
 }
 
-fn compress_exe_to_zip_bytes(exe_bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let cursor = Cursor::new(Vec::with_capacity(exe_bytes.len() / 2));
+fn compress_bundle_to_zip_bytes(
+    clashcraft_exe_bytes: &[u8],
+    mihomo_exe_bytes: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    let est = clashcraft_exe_bytes.len() / 2 + mihomo_exe_bytes.map_or(0, |b| b.len() / 2);
+    let cursor = Cursor::new(Vec::with_capacity(est));
     let mut writer = zip::ZipWriter::new(cursor);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
     writer
         .start_file("clashcraft.exe", opts)
-        .map_err(|e| format!("Failed to start compressed payload entry: {e}"))?;
+        .map_err(|e| format!("Failed to start clashcraft.exe payload entry: {e}"))?;
     writer
-        .write_all(exe_bytes)
+        .write_all(clashcraft_exe_bytes)
         .map_err(|e| format!("Failed to compress clashcraft.exe payload: {e}"))?;
+
+    if let Some(core_bytes) = mihomo_exe_bytes {
+        writer
+            .start_file("mihomo.exe", opts)
+            .map_err(|e| format!("Failed to start mihomo.exe payload entry: {e}"))?;
+        writer
+            .write_all(core_bytes)
+            .map_err(|e| format!("Failed to compress mihomo.exe payload: {e}"))?;
+    }
+
     let finished = writer
         .finish()
         .map_err(|e| format!("Failed to finalize compressed payload: {e}"))?;
@@ -117,12 +146,23 @@ fn is_zip_stream_with_exe(bytes: &[u8]) -> bool {
     false
 }
 
-fn extract_exe_from_zip_bytes(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// Extracts all bundled `.exe` binaries (`clashcraft.exe` and `mihomo.exe`) from `zip_bytes`
+/// atomically into `target_dir`.
+fn extract_bundle_exes_to_dir(zip_bytes: &[u8], target_dir: &Path) -> Result<(PathBuf, u64), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|e| format!("Corrupt embedded archive stream: {e}"))?;
-    let mut target_idx = None;
+    fs::create_dir_all(target_dir).map_err(|e| {
+        format!(
+            "Failed to create installation folder {}: {e}",
+            target_dir.display()
+        )
+    })?;
+
+    let mut total_bytes = 0u64;
+    let mut main_exe_written = false;
+
     for idx in 0..archive.len() {
-        let entry = archive
+        let mut entry = archive
             .by_index(idx)
             .map_err(|e| format!("Failed to inspect payload entry {idx}: {e}"))?;
         if entry.is_dir() {
@@ -131,40 +171,52 @@ fn extract_exe_from_zip_bytes(zip_bytes: &[u8]) -> Result<Vec<u8>, String> {
         let Ok(raw_name) = entry.name() else {
             continue;
         };
-        let low = raw_name.to_ascii_lowercase();
-        if low.ends_with("clashcraft.exe") {
-            target_idx = Some(idx);
-            break;
+        let Some(leaf) = Path::new(&*raw_name).file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let low = leaf.to_ascii_lowercase();
+        if !low.ends_with(".exe") {
+            continue;
         }
-        if target_idx.is_none() && low.ends_with(".exe") {
-            target_idx = Some(idx);
+        let canonical_leaf = if low == "clashcraft.exe" {
+            main_exe_written = true;
+            "clashcraft.exe"
+        } else if low.contains("mihomo") {
+            "mihomo.exe"
+        } else {
+            continue;
+        };
+
+        let cap = usize::try_from(entry.size())
+            .unwrap_or(16 * 1024 * 1024)
+            .min(MAX_EXTRACTED_EXE_BYTES);
+        let mut out = Vec::with_capacity(cap);
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = entry
+                .read(&mut buf)
+                .map_err(|e| format!("Failed to decompress {canonical_leaf}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if out.len().saturating_add(n) > MAX_EXTRACTED_EXE_BYTES {
+                return Err(format!("{canonical_leaf} exceeds 256 MB safety bound"));
+            }
+            out.extend_from_slice(&buf[..n]);
         }
+        if out.is_empty() {
+            return Err(format!("Extracted {canonical_leaf} payload is empty"));
+        }
+        total_bytes = total_bytes.saturating_add(u64::try_from(out.len()).unwrap_or(0));
+        let dest = target_dir.join(canonical_leaf);
+        write_atomic_bytes(&dest, &out)
+            .map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
     }
-    let idx = target_idx.ok_or_else(|| "Embedded payload contains no executable".to_owned())?;
-    let mut entry = archive
-        .by_index(idx)
-        .map_err(|e| format!("Failed to open payload executable entry: {e}"))?;
-    let cap = usize::try_from(entry.size())
-        .unwrap_or(12 * 1024 * 1024)
-        .min(MAX_EXTRACTED_EXE_BYTES);
-    let mut out = Vec::with_capacity(cap);
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = entry
-            .read(&mut buf)
-            .map_err(|e| format!("Failed to decompress payload executable: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        if out.len().saturating_add(n) > MAX_EXTRACTED_EXE_BYTES {
-            return Err("Extracted executable exceeds 256 MB safety bound".to_owned());
-        }
-        out.extend_from_slice(&buf[..n]);
+
+    if !main_exe_written {
+        return Err("Embedded payload did not contain clashcraft.exe".to_owned());
     }
-    if out.is_empty() {
-        return Err("Extracted executable payload is empty".to_owned());
-    }
-    Ok(out)
+    Ok((target_dir.join("clashcraft.exe"), total_bytes))
 }
 
 fn inspect_overlay_bounds_in_slice(bytes: &[u8]) -> Option<(usize, usize)> {
@@ -259,13 +311,13 @@ pub fn resolve_setup_payload(explicit_payload: Option<&Path>) -> Result<SetupPay
     Err(crate::i18n::tr("Embedded installer payload not found in setup executable.").to_owned())
 }
 
-/// Verifies SHA-256 integrity of `source`, decompresses `clashcraft.exe`, and writes it atomically
-/// into `<target_dir>\clashcraft.exe`. Returns `(installed_exe_path, uncompressed_size_bytes)`.
+/// Verifies SHA-256 integrity of `source` and atomically deploys `clashcraft.exe` (plus bundled
+/// `mihomo.exe`) into `<target_dir>\`. Returns `(installed_exe_path, total_uncompressed_bytes)`.
 pub fn deploy_verified_exe_to_dir(
     source: &SetupPayloadSource,
     target_dir: &Path,
 ) -> Result<(PathBuf, u64), String> {
-    let exe_bytes = match source {
+    match source {
         SetupPayloadSource::ExternalFile(path) => {
             let raw = fs::read(path)
                 .map_err(|e| format!("Failed to read payload {}: {e}", path.display()))?;
@@ -273,9 +325,31 @@ pub fn deploy_verified_exe_to_dir(
                 return Err(format!("Payload file is empty: {}", path.display()));
             }
             if is_zip_stream_with_exe(&raw) {
-                extract_exe_from_zip_bytes(&raw)?
+                extract_bundle_exes_to_dir(&raw, target_dir)
             } else {
-                raw
+                fs::create_dir_all(target_dir).map_err(|e| {
+                    format!(
+                        "Failed to create installation folder {}: {e}",
+                        target_dir.display()
+                    )
+                })?;
+                let target_exe = target_dir.join("clashcraft.exe");
+                let mut total = u64::try_from(raw.len()).unwrap_or(0);
+                write_atomic_bytes(&target_exe, &raw)
+                    .map_err(|e| format!("Failed to write {}: {e}", target_exe.display()))?;
+                if let Some(src_dir) = path.parent() {
+                    let sidecar_core = src_dir.join("mihomo.exe");
+                    if sidecar_core.is_file()
+                        && let Ok(core_bytes) = fs::read(&sidecar_core)
+                    {
+                        total = total.saturating_add(u64::try_from(core_bytes.len()).unwrap_or(0));
+                        let dest_core = target_dir.join("mihomo.exe");
+                        write_atomic_bytes(&dest_core, &core_bytes).map_err(|e| {
+                            format!("Failed to write {}: {e}", dest_core.display())
+                        })?;
+                    }
+                }
+                Ok((target_exe, total))
             }
         }
         SetupPayloadSource::EmbeddedOverlay {
@@ -300,21 +374,9 @@ pub fn deploy_verified_exe_to_dir(
                     crate::i18n::tr("Setup package integrity check (SHA-256) failed.").to_owned(),
                 );
             }
-            extract_exe_from_zip_bytes(&buf)?
+            extract_bundle_exes_to_dir(&buf, target_dir)
         }
-    };
-
-    fs::create_dir_all(target_dir).map_err(|e| {
-        format!(
-            "Failed to create installation folder {}: {e}",
-            target_dir.display()
-        )
-    })?;
-    let target_exe = target_dir.join("clashcraft.exe");
-    let size_bytes = u64::try_from(exe_bytes.len()).unwrap_or(0);
-    write_atomic_bytes(&target_exe, &exe_bytes)
-        .map_err(|e| format!("Failed to write {}: {e}", target_exe.display()))?;
-    Ok((target_exe, size_bytes))
+    }
 }
 
 /// Extracts the clean Setup GUI stub from `setup_exe` (stripping any embedded payload overlay)
@@ -378,19 +440,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pack_probe_and_deploy_roundtrip_verifies_sha256() {
+    fn pack_probe_and_deploy_roundtrip_deploys_clashcraft_and_bundled_mihomo() {
         let tmp = tempfile::tempdir().ok();
         assert!(tmp.is_some());
         let Some(tmp) = tmp else { return };
         let stub = tmp.path().join("stub.exe");
         let payload = tmp.path().join("clashcraft.exe");
+        let mihomo = tmp.path().join("mihomo.exe");
         let bundled = tmp.path().join("ClashCraft-Setup.exe");
         let dest = tmp.path().join("installed");
 
         assert!(fs::write(&stub, b"MZ-STUB-BINARY-HEADER").is_ok());
         assert!(fs::write(&payload, b"MZ-CLASHCRAFT-MAIN-PAYLOAD-123456").is_ok());
+        assert!(fs::write(&mihomo, b"MZ-MIHOMO-META-BUILT-IN-KERNEL-987654").is_ok());
 
-        let packed_len = pack_embedded_setup_exe(&stub, &payload, &bundled);
+        let packed_len = pack_embedded_setup_exe(&stub, &payload, Some(&mihomo), &bundled);
         assert!(packed_len.is_ok());
 
         let probed = probe_embedded_overlay(&bundled).ok().flatten();
@@ -401,6 +465,8 @@ mod tests {
         assert!(deployed.is_ok());
         let installed_bytes = fs::read(dest.join("clashcraft.exe")).unwrap_or_default();
         assert_eq!(installed_bytes, b"MZ-CLASHCRAFT-MAIN-PAYLOAD-123456");
+        let core_bytes = fs::read(dest.join("mihomo.exe")).unwrap_or_default();
+        assert_eq!(core_bytes, b"MZ-MIHOMO-META-BUILT-IN-KERNEL-987654");
 
         let uninst = deploy_clean_uninstaller_stub(&bundled, &dest);
         assert!(uninst.is_ok());

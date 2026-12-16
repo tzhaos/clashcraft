@@ -1,7 +1,7 @@
-# Builds and packages ClashCraft for Windows:
-#   dist/release/ClashCraft-Setup-windows-x64.exe  (Self-contained SwiftUI Direct-EXE Setup, zero msiexec)
-#   dist/release/ClashCraft-windows-x64-portable.zip
-#   dist/release/ClashCraft-windows-x64.msi        (Optional enterprise/GPO MSI when WiX v4/v5 CLI is on PATH)
+# Builds and packages ClashCraft for Windows (with built-in Mihomo kernel bundled out-of-the-box):
+#   dist/release/ClashCraft-Setup-windows-x64.exe  (Self-contained SwiftUI Direct-EXE Setup + bundled mihomo.exe)
+#   dist/release/ClashCraft-windows-x64-portable.zip (clashcraft.exe + mihomo.exe + portable.txt)
+#   dist/release/ClashCraft-windows-x64.msi        (Enterprise MSI with clashcraft.exe + mihomo.exe)
 #   dist/release/SHA256SUMS.txt
 
 param(
@@ -15,6 +15,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Workspace = Resolve-Path (Join-Path $PSScriptRoot "..")
+
+# Ensure built-in official Mihomo kernel is staged in assets/core/mihomo.exe
+& (Join-Path $PSScriptRoot "stage-mihomo.ps1")
+$MihomoExe = Join-Path $Workspace "assets\core\mihomo.exe"
+if (-not (Test-Path $MihomoExe)) { throw "Missing bundled Mihomo kernel: $MihomoExe" }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $cargoToml = Get-Content (Join-Path $Workspace "Cargo.toml") -Raw
@@ -52,14 +57,18 @@ $SetupStubExe = Join-Path $TargetDir "release\clashcraft-setup.exe"
 if (-not (Test-Path $GuiExe)) { throw "Missing Release GUI binary: $GuiExe" }
 if (-not (Test-Path $SetupStubExe)) { throw "Missing Release Setup stub binary: $SetupStubExe" }
 
+# Also place mihomo.exe alongside target\release\clashcraft.exe so running from target\release works immediately
+Copy-Item $MihomoExe (Join-Path $TargetDir "release\mihomo.exe") -Force
+
 $DistDir = Join-Path $Workspace "dist\release"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
-# 1. Portable ZIP
+# 1. Portable ZIP (clashcraft.exe + built-in mihomo.exe + portable.txt)
 $StageDir = Join-Path $TargetDir "package-stage\ClashCraft-windows-$Arch"
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 Copy-Item $GuiExe (Join-Path $StageDir "clashcraft.exe")
+Copy-Item $MihomoExe (Join-Path $StageDir "mihomo.exe")
 
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText(
@@ -71,20 +80,20 @@ $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $ZipPath = Join-Path $DistDir "ClashCraft-windows-$Arch-portable.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
-Write-Host ">>> Portable ZIP: $ZipPath"
+Write-Host ">>> Portable ZIP (with built-in Mihomo kernel): $ZipPath"
 
-# 2. Self-Contained SwiftUI Direct-EXE Setup (Pure Rust Frontend + SHA-256 Verified Deflate EXE Overlay)
+# 2. Self-Contained SwiftUI Direct-EXE Setup (clashcraft.exe + mihomo.exe in SHA-256 Verified CCSETUP2 Overlay)
 $SetupExePath = Join-Path $DistDir "ClashCraft-Setup-windows-$Arch.exe"
 if (Test-Path $SetupExePath) { Remove-Item -Force $SetupExePath }
 $packProc = Start-Process -FilePath $SetupStubExe `
-    -ArgumentList @("--pack-setup", $SetupStubExe, $GuiExe, $SetupExePath) `
+    -ArgumentList @("--pack-setup", $SetupStubExe, $GuiExe, $SetupExePath, $MihomoExe) `
     -Wait -PassThru
 if ($packProc.ExitCode -ne 0 -or -not (Test-Path $SetupExePath)) {
     throw "clashcraft-setup --pack-setup failed (exit code $($packProc.ExitCode))"
 }
-Write-Host ">>> SwiftUI Direct-EXE Setup: $SetupExePath"
+Write-Host ">>> SwiftUI Direct-EXE Setup (with built-in Mihomo kernel): $SetupExePath"
 
-# 3. Optional Enterprise Windows Installer MSI via WiX v4/v5
+# 3. Optional Enterprise Windows Installer MSI via WiX v4/v5 (bundling clashcraft.exe + mihomo.exe)
 $BuiltArtifacts = @($SetupExePath, $ZipPath)
 $MsiPath = Join-Path $DistDir "ClashCraft-windows-$Arch.msi"
 $WixPdbPath = Join-Path $DistDir "ClashCraft-windows-$Arch.wixpdb"
@@ -99,11 +108,12 @@ if ($null -ne $WixCmd) {
         -arch $WixArch `
         -d "ProductVersion=$MsiVersion" `
         -d "GuiExe=$GuiExe" `
+        -d "MihomoExe=$MihomoExe" `
         -d "AppIcon=$AppIcon" `
         -o $MsiPath
     if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
     if (Test-Path $WixPdbPath) { Remove-Item -Force $WixPdbPath }
-    Write-Host ">>> Enterprise Windows MSI: $MsiPath"
+    Write-Host ">>> Enterprise Windows MSI (with built-in Mihomo kernel): $MsiPath"
     $BuiltArtifacts += $MsiPath
 } elseif ($RequireMsi) {
     throw "WiX v4/v5 CLI ('wix') not found on PATH and -RequireMsi was specified."

@@ -29,12 +29,16 @@ fn main() -> ExitCode {
         let (Some(stub), Some(payload), Some(out)) =
             (raw_args.get(2), raw_args.get(3), raw_args.get(4))
         else {
-            eprintln!("Usage: clashcraft-setup --pack-setup <stub.exe> <clashcraft.exe> <out.exe>");
+            eprintln!(
+                "Usage: clashcraft-setup --pack-setup <stub.exe> <clashcraft.exe> <out.exe> [<mihomo.exe>]"
+            );
             return ExitCode::FAILURE;
         };
+        let mihomo = raw_args.get(5).map(PathBuf::from);
         return match pack_embedded_setup_exe(
             &PathBuf::from(stub),
             &PathBuf::from(payload),
+            mihomo.as_deref(),
             &PathBuf::from(out),
         ) {
             Ok(_) => ExitCode::SUCCESS,

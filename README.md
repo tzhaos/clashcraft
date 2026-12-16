@@ -4,9 +4,10 @@ Pure-Rust native desktop network proxy workbench powered by **Mihomo (Clash Meta
 
 ## Highlights
 
+- **Built-in Mihomo (Clash Meta) Kernel**: Ships with the official verified `mihomo.exe` kernel out-of-the-box — zero external download or setup required.
 - **Classic SwiftUI / Xcode Instrument UI**: Full-height Navigator sidebar (`NavigationSplitView`), Xcode unified toolbar with center live Activity LCD pill (`● Mihomo Ready · Active Profile · ↑ / ↓`), inset grouped `Form(.grouped)` cards, authentic SwiftUI pill toggles, segmented pickers, and Apple focus rings — crisp and clean (non-Liquid-Glass).
 - **Complete 7-View Proxy Workbench**:
-  1. **Overview**: Dashboard quick toggles (System Proxy & TUN), active subscription quota, live Xcode Instruments dual-series throughput curve, and core download/import onboarding.
+  1. **Overview**: Dashboard quick toggles (System Proxy & TUN), active subscription quota, live Xcode Instruments dual-series throughput curve, and gateway controls.
   2. **Proxies**: Collapsible policy groups, one-click group latency testing, and semantic delay badges (`Green / Orange / Red`).
   3. **Profiles**: Remote Clash subscription URLs (`Subscription-Userinfo` quota & expiry) and local YAML profile management with atomic rollback protection.
   4. **Connections**: Real-time active socket inspector with instant filtering and one-click connection termination.

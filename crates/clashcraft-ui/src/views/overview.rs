@@ -7,22 +7,17 @@ use egui::{
 
 use crate::fonts::{mono_font, paint_centered_galley, ui_font};
 use crate::i18n::{format_bytes, format_unix_time, tr, tr_fmt};
-use crate::icons::{SfIcon, paint_macos_nav_badge};
+use crate::icons::SfIcon;
 use crate::session::{ClashPanelHost, ClashViewTab};
 use crate::swift_kit::{
     SwiftButtonStyle, paint_swift_progress_bar, swift_button, swift_form_row, swift_grouped_card,
     swift_section_header, swift_text_field, swift_toggle,
 };
-use crate::views::{FilePickTarget, active_profile_title, swift_detail_scroll, trigger_async_file_pick};
+use crate::views::{active_profile_title, swift_detail_scroll};
 use crate::xcode_theme::{XcodeTheme, alpha_tint};
 
 pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
     swift_detail_scroll(ui, "cc_overview_scroll", |ui, width| {
-        if host.core_probe.is_none() {
-            render_kernel_onboarding_card(ui, width, host, theme);
-            ui.add_space(16.0);
-        }
-
         // Top 2-column grid when width >= 620px, stacked otherwise
         if width >= 620.0 {
             let gap = 14.0;
@@ -57,82 +52,6 @@ pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
         swift_section_header(ui, tr("Kernel & Gateway"), theme);
         render_gateway_card(ui, width, host, theme);
     });
-}
-
-fn render_kernel_onboarding_card(
-    ui: &mut Ui,
-    width: f32,
-    host: &mut ClashPanelHost,
-    theme: &XcodeTheme,
-) {
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, alpha_tint(theme.accent, 90)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_width(width - 32.0);
-            ui.horizontal(|ui| {
-                let (br, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                paint_macos_nav_badge(ui.painter(), br, theme.accent, Color32::WHITE, SfIcon::Download);
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(tr("Mihomo Kernel Required"))
-                            .font(ui_font(14.0))
-                            .strong()
-                            .color(theme.label),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        egui::RichText::new(tr(
-                            "Download the official Mihomo (Clash Meta) core automatically, or select an existing local mihomo.exe binary.",
-                        ))
-                        .font(ui_font(12.0))
-                        .color(theme.secondary_label),
-                    );
-                });
-            });
-
-            if host.core_downloading {
-                ui.add_space(12.0);
-                let (bar_r, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-                paint_swift_progress_bar(ui, ui.painter(), bar_r, None, theme);
-            }
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let dl_lbl = if host.core_downloading {
-                    tr("Downloading...")
-                } else {
-                    tr("Download Official Mihomo")
-                };
-                if swift_button(
-                    ui,
-                    dl_lbl,
-                    SwiftButtonStyle::Prominent,
-                    Some(SfIcon::Download),
-                    178.0,
-                    !host.core_downloading,
-                    theme,
-                ) {
-                    host.download_official_core();
-                }
-                if swift_button(
-                    ui,
-                    tr("Import Local mihomo.exe..."),
-                    SwiftButtonStyle::Bordered,
-                    Some(SfIcon::Folder),
-                    168.0,
-                    !host.core_downloading,
-                    theme,
-                ) {
-                    trigger_async_file_pick(ui.ctx(), FilePickTarget::CoreExe);
-                }
-            });
-        });
 }
 
 fn render_proxy_takeover_card(
