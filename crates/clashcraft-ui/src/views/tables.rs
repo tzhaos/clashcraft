@@ -1,6 +1,6 @@
 //! Xcode Instruments tables (`Connections`, `Rules`) & Xcode Debug Console (`Logs`).
 
-use clashcraft_core::{ActiveConnection, LogEntry, LogLevel, RuleItem};
+use clashcraft_core::{ActiveConnection, CoreState, LogEntry, LogLevel, RuleItem};
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, ScrollArea,
     Sense, Stroke, Ui, Vec2,
@@ -17,23 +17,6 @@ use crate::xcode_theme::{XcodeTheme, alpha_tint};
 
 /// Renders the Xcode Instruments live network sockets view (`Connections`).
 pub fn show_connections_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    if !host.is_core_running() && host.connections.connections.is_empty() {
-        let rect = ui.max_rect();
-        let cta = host.core_probe.is_some().then(|| tr("Start Core"));
-        if paint_swift_empty_state(
-            ui,
-            rect,
-            SfIcon::Connections,
-            tr("Core Stopped"),
-            tr("Start the kernel to inspect live connections"),
-            cta,
-            theme,
-        ) {
-            host.start_core();
-        }
-        return;
-    }
-
     let outer = ui.max_rect().shrink2(Vec2::new(20.0, 14.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(outer), |ui| {
         // Top summary strip
@@ -292,23 +275,6 @@ pub fn show_connections_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &Xco
 
 /// Renders the virtualized 30px Xcode routing rules table (`Rules`).
 pub fn show_rules_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    if !host.is_core_running() && host.rules.is_empty() {
-        let rect = ui.max_rect();
-        let cta = host.core_probe.is_some().then(|| tr("Start Core"));
-        if paint_swift_empty_state(
-            ui,
-            rect,
-            SfIcon::Branch,
-            tr("Core Stopped"),
-            tr("Start the kernel to inspect routing rules"),
-            cta,
-            theme,
-        ) {
-            host.start_core();
-        }
-        return;
-    }
-
     let outer = ui.max_rect().shrink2(Vec2::new(20.0, 14.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(outer), |ui| {
         let query = host.rule_search_query.trim().to_ascii_lowercase();
@@ -385,11 +351,16 @@ pub fn show_rules_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
                         Vec2::new(table_w, (table_h - 32.0).max(90.0)),
                         Sense::hover(),
                     );
+                    let empty_lbl = if matches!(host.core_state, CoreState::Starting) {
+                        tr("Loading routing rules...")
+                    } else {
+                        tr("No matching rules")
+                    };
                     let _ = paint_swift_empty_state(
                         ui,
                         er,
-                        SfIcon::Search,
-                        tr("No matching rules"),
+                        SfIcon::Branch,
+                        empty_lbl,
                         "",
                         None,
                         theme,

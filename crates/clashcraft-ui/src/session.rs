@@ -134,7 +134,6 @@ enum ClashEvent {
     CoreProbed(Option<CoreProbeResult>),
     CoreInstalled(Result<CoreProbeResult, String>),
     CoreStarted(Result<CoreRunningInfo, String>),
-    CoreStopped,
     ModeChanged(Result<ProxyMode, String>),
     TunPatched {
         enabled: bool,
@@ -228,6 +227,8 @@ pub struct ClashPanelHost {
     pub latency_url_draft: String,
 
     pending_auto_start_with_tun: bool,
+    last_watchdog_check: Option<web_time::Instant>,
+    auto_restart_attempts: u8,
     core_manager: Arc<Mutex<ClashCoreManager>>,
     proxy_ctrl: SystemProxyController,
     active_secret: String,
@@ -283,6 +284,8 @@ impl ClashPanelHost {
             port_draft: ClashSettings::default().mixed_port.to_string(),
             latency_url_draft: ClashSettings::default().latency_test_url,
             pending_auto_start_with_tun: false,
+            last_watchdog_check: None,
+            auto_restart_attempts: 0,
             core_manager: Arc::new(Mutex::new(ClashCoreManager::new())),
             proxy_ctrl: SystemProxyController::new(),
             active_secret: String::new(),
@@ -407,10 +410,28 @@ impl ClashPanelHost {
         }
     }
 
-    /// Drains async worker & WS stream events and keeps on-demand WS streams aligned with `tab_visible`.
+    /// Drains async worker & WS stream events, monitors managed kernel liveness, and aligns WS streams.
     pub fn poll(&mut self, tab_visible: bool) {
         while let Ok(ev) = self.rx.try_recv() {
             self.apply_event(ev);
+        }
+        if !self.isolated
+            && matches!(self.core_state, CoreState::Running { .. })
+            && self
+                .last_watchdog_check
+                .is_none_or(|t| t.elapsed().as_secs_f32() >= 2.5)
+        {
+            self.last_watchdog_check = Some(web_time::Instant::now());
+            if !self.core_manager.lock().is_running() {
+                self.stop_all_ws_streams();
+                self.core_state = CoreState::Stopped;
+                self.active_controller.clear();
+                self.active_secret.clear();
+                if self.auto_restart_attempts < 3 {
+                    self.auto_restart_attempts = self.auto_restart_attempts.saturating_add(1);
+                    self.start_core();
+                }
+            }
         }
         self.sync_ws_streams(tab_visible);
     }
@@ -421,19 +442,27 @@ impl ClashPanelHost {
 
     #[must_use]
     pub fn status_summary(&self) -> String {
+        let mode_lbl = match self.settings.mode {
+            ProxyMode::Rule => crate::i18n::tr("Rule"),
+            ProxyMode::Global => crate::i18n::tr("Global"),
+            ProxyMode::Direct => crate::i18n::tr("Direct"),
+        };
+        let sys_on =
+            self.proxy_ctrl.is_active() || (self.isolated && self.settings.system_proxy_enabled);
+        let tun_on = self.live_tun_verified.unwrap_or(self.settings.tun_enabled)
+            && (self.is_core_running() || self.isolated);
+        let takeover_lbl = match (sys_on, tun_on) {
+            (true, true) => crate::i18n::tr("System Proxy + TUN"),
+            (false, true) => crate::i18n::tr("TUN Active"),
+            (true, false) => crate::i18n::tr("System Proxy On"),
+            (false, false) => crate::i18n::tr("System Proxy Off"),
+        };
         match &self.core_state {
-            CoreState::Running { version, .. } => {
-                let mode = self.settings.mode.as_api_str().to_ascii_uppercase();
-                let proxy_lbl = if self.proxy_ctrl.is_active() {
-                    crate::i18n::tr("System Proxy On")
-                } else {
-                    crate::i18n::tr("System Proxy Off")
-                };
-                format!("{version}  ·  {mode}  ·  :{0}  ·  {proxy_lbl}", self.settings.mixed_port)
-            }
-            CoreState::Starting => crate::i18n::tr("Starting proxy core...").to_owned(),
-            CoreState::Stopped => crate::i18n::tr("Proxy core stopped").to_owned(),
             CoreState::Error(err) => err.clone(),
+            CoreState::Starting => crate::i18n::tr("Starting proxy core...").to_owned(),
+            CoreState::Running { .. } | CoreState::Stopped => {
+                format!("{takeover_lbl}  ·  {mode_lbl}  ·  :{}", self.settings.mixed_port)
+            }
         }
     }
 
@@ -624,7 +653,7 @@ impl ClashPanelHost {
         });
     }
 
-    /// Switches back from a custom overridden `mihomo.exe` to the built-in bundled kernel.
+    /// Switches back from a custom overridden `mihomo.exe` to the built-in bundled kernel and restarts it.
     pub fn reset_to_bundled_core(&mut self) {
         self.settings.core_path = None;
         self.save_settings();
@@ -633,12 +662,13 @@ impl ClashPanelHost {
             if custom.is_file() {
                 let _ = fs::remove_file(custom);
             }
+            self.teardown_core_for_restart();
             self.probe_or_discover_core();
             self.push_info(crate::i18n::tr("Restored built-in Mihomo kernel"));
         }
     }
 
-    /// Starts the `mihomo` core off-thread using the active profile (or minimal fallback YAML).
+    /// Starts the managed `mihomo` kernel off-thread using the active profile (or minimal fallback YAML).
     pub fn start_core(&mut self) {
         if self.isolated || matches!(self.core_state, CoreState::Starting | CoreState::Running { .. })
         {
@@ -662,25 +692,16 @@ impl ClashPanelHost {
         });
     }
 
-    /// Stops `mihomo`, tears down all WS streams, and restores Windows system proxy cleanly.
-    pub fn stop_core(&mut self) {
+    /// Cleanly terminates the current `mihomo` process before hot-swapping the kernel binary,
+    /// preserving the user's `system_proxy_enabled` preference across the restart.
+    fn teardown_core_for_restart(&mut self) {
         self.stop_all_ws_streams();
-        if let Err(err) = self.proxy_ctrl.disable_and_restore() {
-            self.push_error(err);
-        }
-        self.settings.system_proxy_enabled = false;
         self.core_manager.lock().stop();
         self.core_state = CoreState::Stopped;
         self.live_tun_verified = None;
         self.active_controller.clear();
         self.active_secret.clear();
-        self.proxies = ProxiesSnapshot::default();
-        self.connections = ConnectionsSnapshot::default();
-        self.rules.clear();
-        self.traffic_history.clear();
-        self.save_settings();
-        self.clear_runtime_state_file();
-        let _ = self.tx.send(ClashEvent::CoreStopped);
+        self.auto_restart_attempts = 0;
     }
 
     /// Switches routing mode (`Rule` / `Global` / `Direct`) live without restarting `mihomo`.
@@ -759,10 +780,10 @@ impl ClashPanelHost {
             return;
         }
         if enable {
-            if !self.is_core_running() {
-                self.push_error(crate::i18n::tr("Start the proxy core before enabling System Proxy."));
-                return;
+            if matches!(self.core_state, CoreState::Stopped | CoreState::Error(_)) {
+                self.start_core();
             }
+            let was_active = self.proxy_ctrl.is_active();
             match self
                 .proxy_ctrl
                 .enable(self.settings.mixed_port, &self.settings.system_proxy_bypass)
@@ -771,7 +792,9 @@ impl ClashPanelHost {
                     self.settings.system_proxy_enabled = true;
                     self.save_settings();
                     self.sync_runtime_state();
-                    self.push_success(crate::i18n::tr("System Proxy enabled"));
+                    if !was_active {
+                        self.push_success(crate::i18n::tr("System Proxy enabled"));
+                    }
                 }
                 Err(err) => self.push_error(err),
             }
@@ -1115,10 +1138,8 @@ impl ClashPanelHost {
                     self.settings.core_path = None;
                 }
                 self.core_probe = res;
-                if self.core_probe.is_some()
-                    && (self.pending_auto_start_with_tun || self.settings.auto_start_core)
-                    && !self.is_core_running()
-                {
+                // Always-on managed kernel: start `mihomo.exe` automatically as soon as ClashCraft opens.
+                if self.core_probe.is_some() && !self.is_core_running() {
                     self.pending_auto_start_with_tun = false;
                     self.start_core();
                 }
@@ -1131,6 +1152,8 @@ impl ClashPanelHost {
                         self.settings.core_path = (!probe.is_bundled).then(|| probe.path.clone());
                         self.core_probe = Some(probe);
                         self.save_settings();
+                        self.teardown_core_for_restart();
+                        self.start_core();
                         self.push_success(crate::i18n::tr_fmt(
                             "Mihomo core ready: {ver}",
                             &[("ver", &ver)],
@@ -1141,6 +1164,7 @@ impl ClashPanelHost {
             }
             ClashEvent::CoreStarted(res) => match res {
                 Ok(info) => {
+                    self.auto_restart_attempts = 0;
                     self.active_controller = info.controller_addr.clone();
                     self.active_secret = info.secret;
                     self.core_state = CoreState::Running {
@@ -1151,11 +1175,13 @@ impl ClashPanelHost {
                     self.refresh_proxies();
                     self.refresh_rules();
                     self.refresh_configs_summary();
-                    if self.settings.system_proxy_enabled {
-                        self.toggle_system_proxy(true);
+                    if self.settings.system_proxy_enabled && !self.proxy_ctrl.is_active() {
+                        let _ = self.proxy_ctrl.enable(
+                            self.settings.mixed_port,
+                            &self.settings.system_proxy_bypass,
+                        );
                     }
                     self.sync_runtime_state();
-                    self.push_success(crate::i18n::tr("Proxy core started"));
                 }
                 Err(err) => {
                     self.core_state = CoreState::Error(err.clone());
@@ -1163,7 +1189,6 @@ impl ClashPanelHost {
                     self.push_error(err);
                 }
             },
-            ClashEvent::CoreStopped => {}
             ClashEvent::ModeChanged(Err(err)) => self.push_error(err),
             ClashEvent::ModeChanged(Ok(_)) => {
                 self.sync_runtime_state();

@@ -49,7 +49,7 @@ pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
         render_instruments_traffic_card(ui, width, host, theme);
 
         ui.add_space(18.0);
-        swift_section_header(ui, tr("Kernel & Gateway"), theme);
+        swift_section_header(ui, tr("Local Gateway"), theme);
         render_gateway_card(ui, width, host, theme);
     });
 }
@@ -449,7 +449,7 @@ fn render_gateway_card(
             Some(tr(
                 "Share local mixed proxy port with phones and other LAN devices",
             )),
-            true,
+            false,
             theme,
             |ui| {
                 if swift_toggle(ui, "ov_allow_lan", allow_lan, true, theme) {
@@ -458,24 +458,6 @@ fn render_gateway_card(
                     if host.is_core_running() {
                         host.apply_quick_settings();
                     }
-                }
-            },
-        );
-
-        let auto_core = host.settings.auto_start_core;
-        swift_form_row(
-            ui,
-            w,
-            tr("Auto-start Kernel on Launch"),
-            Some(tr(
-                "Start Mihomo proxy core automatically when ClashCraft opens",
-            )),
-            false,
-            theme,
-            |ui| {
-                if swift_toggle(ui, "ov_auto_core", auto_core, true, theme) {
-                    host.settings.auto_start_core = !auto_core;
-                    host.save_settings();
                 }
             },
         );

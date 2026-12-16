@@ -116,10 +116,9 @@ impl ClashCraftEframeApp {
             .host
             .live_tun_verified
             .unwrap_or(self.host.settings.tun_enabled)
-            && self.host.is_core_running();
+            && (self.host.is_core_running() || self.host.is_isolated());
         let tip = format!("ClashCraft · {}", self.host.status_summary());
         TrayVisualState {
-            core_running: self.host.is_core_running(),
             system_proxy: self.host.is_system_proxy_active(),
             tun_enabled: tun_on,
             proxy_mode: mode_u8,
@@ -161,13 +160,6 @@ impl ClashCraftEframeApp {
                     self.window_hidden = false;
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-                TrayAction::ToggleCore => {
-                    if self.host.is_core_running() {
-                        self.host.stop_core();
-                    } else {
-                        self.host.start_core();
-                    }
                 }
                 TrayAction::ToggleSystemProxy => {
                     let next = !self.host.is_system_proxy_active();

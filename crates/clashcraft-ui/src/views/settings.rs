@@ -230,24 +230,6 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                 },
             );
 
-            let auto_core = host.settings.auto_start_core;
-            swift_form_row(
-                ui,
-                w,
-                tr("Auto-start Kernel on Launch"),
-                Some(tr(
-                    "Start Mihomo proxy core automatically when ClashCraft opens",
-                )),
-                true,
-                theme,
-                |ui| {
-                    if swift_toggle(ui, "set_auto_core", auto_core, true, theme) {
-                        host.settings.auto_start_core = !auto_core;
-                        host.save_settings();
-                    }
-                },
-            );
-
             swift_form_row(
                 ui,
                 w,

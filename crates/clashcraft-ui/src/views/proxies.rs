@@ -1,6 +1,6 @@
 //! Proxies view: SwiftUI `DisclosureGroup` policy cards & responsive latency-coded node grid.
 
-use clashcraft_core::ProxyGroup;
+use clashcraft_core::{CoreState, ProxyGroup};
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2,
@@ -18,24 +18,35 @@ use crate::views::swift_detail_scroll;
 use crate::xcode_theme::XcodeTheme;
 
 pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    if !host.is_core_running() && host.proxies.groups.is_empty() {
+    if let CoreState::Error(ref err) = host.core_state
+        && host.proxies.groups.is_empty()
+    {
         let rect = ui.max_rect();
-        let cta = if host.core_probe.is_some() {
-            Some(tr("Start Core"))
-        } else {
-            None
-        };
         if paint_swift_empty_state(
             ui,
             rect,
             SfIcon::Network,
-            tr("Core Stopped"),
-            tr("Start the Mihomo kernel to view and switch proxy nodes"),
-            cta,
+            tr("Proxy Engine Error"),
+            err,
+            Some(tr("Retry")),
             theme,
         ) {
             host.start_core();
         }
+        return;
+    }
+
+    if matches!(host.core_state, CoreState::Starting) && host.proxies.groups.is_empty() {
+        let rect = ui.max_rect();
+        let _ = paint_swift_empty_state(
+            ui,
+            rect,
+            SfIcon::Network,
+            tr("Loading proxy groups..."),
+            "",
+            None,
+            theme,
+        );
         return;
     }
 
@@ -54,7 +65,7 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
             rect,
             SfIcon::Network,
             tr("No proxy groups in active profile"),
-            "",
+            tr("Import a remote Clash / Mihomo subscription link or a local YAML file to begin routing."),
             None,
             theme,
         );

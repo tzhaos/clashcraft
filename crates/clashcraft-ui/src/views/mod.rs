@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 
 use crate::fonts::{mono_font, paint_centered_galley, paint_galley_in_rect, ui_font};
 use crate::i18n::{format_bytes, tr};
-use crate::icons::{SfIcon, paint_app_logo, paint_macos_nav_badge, paint_sf_icon};
+use crate::icons::{SfIcon, paint_app_logo, paint_macos_nav_badge};
 use crate::session::{
     AddSubscriptionDialogState, ClashPanelHost, ClashViewTab, ToastNotice, ToastTone,
 };
@@ -330,16 +330,24 @@ fn render_navigator_sidebar(
         );
     });
 
-    // Bottom live status strip (`● :7897` + `SYS` / `TUN` pills)
+    // Bottom live status strip (`● 127.0.0.1:7897` + `SYS` / `TUN` pills)
     let strip_r = Rect::from_min_max(
         Pos2::new(rect.min.x + 16.0, foot_top + 46.0),
         Pos2::new(rect.max.x - 14.0, rect.max.y - 10.0),
     );
+    let sys_on =
+        host.is_system_proxy_active() || (host.is_isolated() && host.settings.system_proxy_enabled);
+    let tun_on = host.live_tun_verified.unwrap_or(host.settings.tun_enabled)
+        && (host.is_core_running() || host.is_isolated());
     let dot_col = match &host.core_state {
-        CoreState::Running { .. } => theme.green,
-        CoreState::Starting => theme.orange,
         CoreState::Error(_) => theme.red,
-        CoreState::Stopped => theme.tertiary_label,
+        CoreState::Starting => theme.orange,
+        CoreState::Running { .. } | CoreState::Stopped => match (sys_on, tun_on) {
+            (true, true) => theme.purple,
+            (false, true) => theme.green,
+            (true, false) => theme.accent,
+            (false, false) => theme.tertiary_label,
+        },
     };
     let p = ui.painter();
     p.circle_filled(Pos2::new(strip_r.min.x + 4.0, strip_r.center().y), 4.0, dot_col);
@@ -354,11 +362,10 @@ fn render_navigator_sidebar(
     );
 
     let mut tag_right = strip_r.max.x;
-    let tun_on = host.live_tun_verified.unwrap_or(host.settings.tun_enabled) && host.is_core_running();
     if tun_on {
-        tag_right = paint_mini_sidebar_tag(p, tag_right, strip_r.center().y, "TUN", theme.teal);
+        tag_right = paint_mini_sidebar_tag(p, tag_right, strip_r.center().y, "TUN", theme.green);
     }
-    if host.is_system_proxy_active() {
+    if sys_on {
         let _ = paint_mini_sidebar_tag(p, tag_right, strip_r.center().y, "SYS", theme.accent);
     }
 }
@@ -516,7 +523,7 @@ fn render_xcode_unified_toolbar(
         Stroke::new(1.0, theme.hairline),
     );
 
-    // 1. Left Xcode controls cluster: [Sidebar] [▶ Run / ■ Stop] [Rule|Global|Direct] [↻]
+    // 1. Left Xcode controls cluster: [Sidebar] [Rule|Global|Direct] [↻]
     let left_area = Rect::from_min_max(
         Pos2::new(rect.min.x + 10.0, rect.min.y),
         Pos2::new((rect.max.x - 160.0).max(rect.min.x + 220.0), rect.max.y),
@@ -537,8 +544,6 @@ fn render_xcode_unified_toolbar(
                 host.settings.sidebar_collapsed = !host.settings.sidebar_collapsed;
                 host.save_settings();
             }
-
-            render_xcode_run_stop_button(ui, host, theme);
 
             let modes = [tr("Rule"), tr("Global"), tr("Direct")];
             let active_mode_idx = match host.settings.mode {
@@ -744,84 +749,6 @@ fn handle_toolbar_drag_zone(ctx: &Context, ui: &mut Ui, id_salt: &str, zone: Rec
     }
 }
 
-fn render_xcode_run_stop_button(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    let is_starting = matches!(host.core_state, CoreState::Starting);
-    let is_running = host.is_core_running();
-    let label = if is_starting {
-        tr("Starting...")
-    } else if is_running {
-        tr("Stop")
-    } else {
-        tr("Run")
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), ui_font(12.5), theme.label);
-    let w = (galley.size().x + 36.0).max(68.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-    let resp = ui
-        .interact(
-            rect,
-            ui.scope_id().with("cc_xcode_run_stop"),
-            if is_starting {
-                Sense::hover()
-            } else {
-                Sense::click()
-            },
-        )
-        .on_hover_cursor(if is_starting {
-            CursorIcon::Default
-        } else {
-            CursorIcon::PointingHand
-        });
-
-    let fill = if resp.hovered() && !is_starting {
-        if theme.is_dark {
-            Color32::from_rgb(0x38, 0x3A, 0x42)
-        } else {
-            Color32::from_rgb(0xF4, 0xF5, 0xF8)
-        }
-    } else {
-        theme.button_bg
-    };
-    let p = ui.painter();
-    p.rect(
-        rect,
-        CornerRadius::same(6),
-        fill,
-        Stroke::new(1.0, theme.button_border),
-        StrokeKind::Inside,
-    );
-
-    let ic_center = Pos2::new(rect.min.x + 15.0, rect.center().y);
-    if is_starting {
-        paint_swift_spinner(ui, p, ic_center, 6.2, theme.accent);
-    } else if is_running {
-        paint_sf_icon(
-            p,
-            Rect::from_center_size(ic_center, Vec2::splat(12.5)),
-            SfIcon::StopFill,
-            theme.red,
-        );
-    } else {
-        paint_sf_icon(
-            p,
-            Rect::from_center_size(ic_center, Vec2::splat(13.0)),
-            SfIcon::PlayFill,
-            theme.green,
-        );
-    }
-    paint_centered_galley(p, rect.min.x + 26.0, rect.center().y, galley, theme.label);
-
-    if !is_starting && resp.clicked() {
-        if is_running {
-            host.stop_core();
-        } else {
-            host.start_core();
-        }
-    }
-}
-
 fn render_xcode_lcd_activity_pill(
     ui: &mut Ui,
     rect: Rect,
@@ -837,24 +764,33 @@ fn render_xcode_lcd_activity_pill(
         StrokeKind::Inside,
     );
 
+    let sys_on =
+        host.is_system_proxy_active() || (host.is_isolated() && host.settings.system_proxy_enabled);
+    let tun_on = host.live_tun_verified.unwrap_or(host.settings.tun_enabled)
+        && (host.is_core_running() || host.is_isolated());
+
     let dot_x = rect.min.x + 13.0;
     let is_busy = host.busy_label.is_some() || matches!(host.core_state, CoreState::Starting);
     if is_busy {
         paint_swift_spinner(ui, p, Pos2::new(dot_x, rect.center().y), 5.6, theme.accent);
     } else {
         let dot_col = match &host.core_state {
-            CoreState::Running { .. } => theme.green,
-            CoreState::Starting => theme.orange,
             CoreState::Error(_) => theme.red,
-            CoreState::Stopped => theme.tertiary_label,
+            CoreState::Starting => theme.orange,
+            CoreState::Running { .. } | CoreState::Stopped => match (sys_on, tun_on) {
+                (true, true) => theme.purple,
+                (false, true) => theme.green,
+                (true, false) => theme.accent,
+                (false, false) => theme.tertiary_label,
+            },
         };
         p.circle_filled(Pos2::new(dot_x, rect.center().y), 3.8, dot_col);
     }
 
-    // Right live speed meter when running & not busy
+    // Right live speed meter when running (or isolated preview) & not busy
     let mut text_right = rect.max.x - 10.0;
     let mut compact_speed_only = false;
-    if !is_busy && host.is_core_running() {
+    if !is_busy && (host.is_core_running() || host.is_isolated()) {
         let latest = host.traffic_history.back().copied().unwrap_or_default();
         let speed_txt = format!(
             "↑ {}/s  ↓ {}/s",
@@ -880,19 +816,22 @@ fn render_xcode_lcd_activity_pill(
     }
 
     if !compact_speed_only {
+        let mode_tag = match (sys_on, tun_on) {
+            (true, true) => tr("System Proxy + TUN"),
+            (false, true) => "TUN",
+            (true, false) => tr("System Proxy"),
+            (false, false) => tr("Standby"),
+        };
         let status_txt = if let Some(ref busy) = host.busy_label {
             busy.clone()
         } else {
             match &host.core_state {
-                CoreState::Running { .. } => {
-                    let prof = active_profile_title(host);
-                    format!("{prof} · :{}", host.settings.mixed_port)
-                }
                 CoreState::Starting => tr("Starting proxy core...").to_owned(),
-                CoreState::Stopped => {
-                    format!("{} · :{}", tr("Core Stopped"), host.settings.mixed_port)
-                }
                 CoreState::Error(e) => e.clone(),
+                CoreState::Running { .. } | CoreState::Stopped => {
+                    let prof = active_profile_title(host);
+                    format!("{prof} · {mode_tag}")
+                }
             }
         };
 

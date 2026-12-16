@@ -86,6 +86,7 @@ pub struct ClashSettings {
     pub latency_timeout_ms: u32,
     pub core_path: Option<PathBuf>,
     pub active_profile_id: Option<String>,
+    #[serde(default = "default_true")]
     pub auto_start_core: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -112,7 +113,7 @@ impl Default for ClashSettings {
             latency_timeout_ms: default_latency_timeout_ms(),
             core_path: None,
             active_profile_id: None,
-            auto_start_core: false,
+            auto_start_core: true,
             close_to_tray: true,
             autostart: false,
             silent_start: false,

@@ -22,10 +22,23 @@ use std::thread::{self, JoinHandle};
 
 use parking_lot::Mutex;
 
-/// Live proxy & localization snapshot mirrored to the system tray menu and tooltip.
+/// Visual mode of the system tray icon reflecting active system traffic takeover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrayIconMode {
+    /// Neither System Proxy nor TUN is enabled (Standby / Slate Gray icon).
+    #[default]
+    Idle,
+    /// System Proxy (WinINet) is active; TUN is off (Apple System Blue icon).
+    SystemProxy,
+    /// TUN Virtual NIC (L3) is active; System Proxy is off (Apple Emerald Green icon).
+    Tun,
+    /// Both System Proxy and TUN Virtual NIC are active (Apple Indigo-Purple icon).
+    SystemProxyAndTun,
+}
+
+/// Live proxy & localization snapshot mirrored to the system tray icon, menu, and tooltip.
 #[derive(Clone, Debug)]
 pub struct TrayVisualState {
-    pub core_running: bool,
     pub system_proxy: bool,
     pub tun_enabled: bool,
     /// `0 = Rule`, `1 = Global`, `2 = Direct`.
@@ -34,10 +47,22 @@ pub struct TrayVisualState {
     pub tooltip: String,
 }
 
+impl TrayVisualState {
+    /// Resolves which mode-specific tray icon should be displayed on the Windows taskbar.
+    #[must_use]
+    pub const fn icon_mode(&self) -> TrayIconMode {
+        match (self.system_proxy, self.tun_enabled) {
+            (false, false) => TrayIconMode::Idle,
+            (true, false) => TrayIconMode::SystemProxy,
+            (false, true) => TrayIconMode::Tun,
+            (true, true) => TrayIconMode::SystemProxyAndTun,
+        }
+    }
+}
+
 impl Default for TrayVisualState {
     fn default() -> Self {
         Self {
-            core_running: false,
             system_proxy: false,
             tun_enabled: false,
             proxy_mode: 0,
@@ -51,7 +76,6 @@ impl Default for TrayVisualState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     ShowMainWindow,
-    ToggleCore,
     ToggleSystemProxy,
     ToggleTun,
     SetProxyMode(u8),
@@ -199,12 +223,11 @@ impl ClashTrayHost {
         }
     }
 
-    /// Pushes updated proxy state & tooltip text to the live tray icon.
+    /// Pushes updated proxy state, dynamic mode icon, & tooltip text to the live tray icon.
     pub fn update_state(&self, next: TrayVisualState) {
         {
             let mut guard = self.shared.lock();
-            if guard.core_running == next.core_running
-                && guard.system_proxy == next.system_proxy
+            if guard.system_proxy == next.system_proxy
                 && guard.tun_enabled == next.tun_enabled
                 && guard.proxy_mode == next.proxy_mode
                 && guard.is_zh == next.is_zh
@@ -218,7 +241,7 @@ impl ClashTrayHost {
         {
             let h = self.msg_hwnd.load(Ordering::Acquire);
             if h != 0 {
-                win32::post_refresh_tooltip(h);
+                win32::post_refresh_tray(h);
             }
         }
     }
@@ -260,7 +283,7 @@ mod win32 {
 
     use parking_lot::Mutex;
 
-    use super::{TrayAction, TrayVisualState, show_and_focus_main_window};
+    use super::{TrayAction, TrayIconMode, TrayVisualState, show_and_focus_main_window};
 
     type Hwnd = isize;
     type Hmenu = isize;
@@ -292,6 +315,15 @@ mod win32 {
     const IMAGE_ICON: u32 = 1;
     const LR_DEFAULTSIZE: u32 = 0x0000_0040;
     const LR_SHARED: u32 = 0x0000_8000;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    /// Resource group IDs embedded into `clashcraft.exe` by `apps/clashcraft/build.rs`.
+    const RES_ICON_APP: usize = 1;
+    const RES_ICON_TRAY_IDLE: usize = 2;
+    const RES_ICON_TRAY_SYSPROXY: usize = 3;
+    const RES_ICON_TRAY_TUN: usize = 4;
+    const RES_ICON_TRAY_DUAL: usize = 5;
 
     const MF_STRING: u32 = 0x0000_0000;
     const MF_CHECKED: u32 = 0x0000_0008;
@@ -311,7 +343,6 @@ mod win32 {
     const REG_SZ: u32 = 1;
 
     const CMD_SHOW: usize = 1001;
-    const CMD_TOGGLE_CORE: usize = 1002;
     const CMD_TOGGLE_SYS_PROXY: usize = 1003;
     const CMD_TOGGLE_TUN: usize = 1004;
     const CMD_MODE_RULE: usize = 1010;
@@ -422,6 +453,8 @@ mod win32 {
             cy: i32,
             fu_load: u32,
         ) -> isize;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+        fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
         fn CreatePopupMenu() -> Hmenu;
         fn DestroyMenu(h_menu: Hmenu) -> i32;
         fn AppendMenuW(
@@ -515,17 +548,43 @@ mod win32 {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct TrayModeIcons {
+        idle: Hicon,
+        sys_proxy: Hicon,
+        tun: Hicon,
+        dual: Hicon,
+    }
+
+    impl TrayModeIcons {
+        const fn for_mode(self, mode: TrayIconMode) -> Hicon {
+            match mode {
+                TrayIconMode::Idle => self.idle,
+                TrayIconMode::SystemProxy => self.sys_proxy,
+                TrayIconMode::Tun => self.tun,
+                TrayIconMode::SystemProxyAndTun => self.dual,
+            }
+        }
+    }
+
     struct TrayThreadContext {
         shared: Arc<Mutex<TrayVisualState>>,
         tx: Sender<TrayAction>,
         on_wake: Arc<dyn Fn() + Send + Sync>,
-        icon: Hicon,
+        icons: TrayModeIcons,
+        wm_taskbar_created: u32,
     }
 
     impl TrayThreadContext {
         fn emit(&self, act: TrayAction) {
             let _ = self.tx.send(act);
             (self.on_wake)();
+        }
+
+        fn current_nid(&self, hwnd: Hwnd) -> NotifyIconDataW {
+            let snap = self.shared.lock();
+            let icon = self.icons.for_mode(snap.icon_mode());
+            make_nid(hwnd, icon, &snap.tooltip)
         }
     }
 
@@ -619,7 +678,7 @@ mod win32 {
         (search.found != 0).then_some(search.found)
     }
 
-    pub(super) fn post_refresh_tooltip(hwnd: Hwnd) {
+    pub(super) fn post_refresh_tray(hwnd: Hwnd) {
         unsafe {
             let _ = PostMessageW(hwnd, WM_TRAY_REFRESH, 0, 0);
         }
@@ -712,38 +771,27 @@ mod win32 {
         }
         let _guard = PopupMenuGuard(hmenu);
 
-        let (lbl_open, lbl_core, lbl_sys, lbl_tun, lbl_rule, lbl_glob, lbl_dir, lbl_quit) =
-            if snap.is_zh {
-                (
-                    "打开 ClashCraft",
-                    if snap.core_running {
-                        "停止内核"
-                    } else {
-                        "启动内核"
-                    },
-                    "系统代理",
-                    "TUN 虚拟网卡",
-                    "规则模式 (Rule)",
-                    "全局模式 (Global)",
-                    "直连模式 (Direct)",
-                    "退出 ClashCraft",
-                )
-            } else {
-                (
-                    "Open ClashCraft",
-                    if snap.core_running {
-                        "Stop Core"
-                    } else {
-                        "Start Core"
-                    },
-                    "System Proxy",
-                    "TUN Mode",
-                    "Rule Mode",
-                    "Global Mode",
-                    "Direct Mode",
-                    "Quit ClashCraft",
-                )
-            };
+        let (lbl_open, lbl_sys, lbl_tun, lbl_rule, lbl_glob, lbl_dir, lbl_quit) = if snap.is_zh {
+            (
+                "打开 ClashCraft",
+                "系统代理",
+                "TUN 虚拟网卡",
+                "规则模式 (Rule)",
+                "全局模式 (Global)",
+                "直连模式 (Direct)",
+                "退出 ClashCraft",
+            )
+        } else {
+            (
+                "Open ClashCraft",
+                "System Proxy",
+                "TUN Mode",
+                "Rule Mode",
+                "Global Mode",
+                "Direct Mode",
+                "Quit ClashCraft",
+            )
+        };
 
         unsafe {
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_SHOW, to_wide(lbl_open).as_ptr());
@@ -752,7 +800,12 @@ mod win32 {
 
             let sys_flags = MF_STRING | if snap.system_proxy { MF_CHECKED } else { 0 };
             let tun_flags = MF_STRING | if snap.tun_enabled { MF_CHECKED } else { 0 };
-            let _ = AppendMenuW(hmenu, sys_flags, CMD_TOGGLE_SYS_PROXY, to_wide(lbl_sys).as_ptr());
+            let _ = AppendMenuW(
+                hmenu,
+                sys_flags,
+                CMD_TOGGLE_SYS_PROXY,
+                to_wide(lbl_sys).as_ptr(),
+            );
             let _ = AppendMenuW(hmenu, tun_flags, CMD_TOGGLE_TUN, to_wide(lbl_tun).as_ptr());
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
 
@@ -772,8 +825,6 @@ mod win32 {
                 MF_BYCOMMAND,
             );
 
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_CORE, to_wide(lbl_core).as_ptr());
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_QUIT, to_wide(lbl_quit).as_ptr());
 
@@ -816,8 +867,7 @@ mod win32 {
             }
             WM_TRAY_REFRESH => {
                 if let Some(ctx) = ctx_opt {
-                    let tip = ctx.shared.lock().tooltip.clone();
-                    let nid = make_nid(hwnd, ctx.icon, &tip);
+                    let nid = ctx.current_nid(hwnd);
                     unsafe {
                         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
                     }
@@ -832,7 +882,6 @@ mod win32 {
                             let _ = show_and_focus_main_window();
                             ctx.emit(TrayAction::ShowMainWindow);
                         }
-                        CMD_TOGGLE_CORE => ctx.emit(TrayAction::ToggleCore),
                         CMD_TOGGLE_SYS_PROXY => ctx.emit(TrayAction::ToggleSystemProxy),
                         CMD_TOGGLE_TUN => ctx.emit(TrayAction::ToggleTun),
                         CMD_MODE_RULE => ctx.emit(TrayAction::SetProxyMode(0)),
@@ -858,8 +907,44 @@ mod win32 {
                 }
                 0
             }
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            other => {
+                if let Some(ctx) = ctx_opt
+                    && ctx.wm_taskbar_created != 0
+                    && other == ctx.wm_taskbar_created
+                {
+                    let nid = ctx.current_nid(hwnd);
+                    unsafe {
+                        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+                    }
+                    return 0;
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
+    }
+
+    unsafe fn load_tray_icon_resource(
+        hinst: Hinstance,
+        res_id: usize,
+        cx_sm: i32,
+        cy_sm: i32,
+        fallback: Hicon,
+    ) -> Hicon {
+        let loaded = unsafe {
+            LoadImageW(
+                hinst,
+                res_id,
+                IMAGE_ICON,
+                cx_sm,
+                cy_sm,
+                if cx_sm > 0 && cy_sm > 0 {
+                    LR_SHARED
+                } else {
+                    LR_DEFAULTSIZE | LR_SHARED
+                },
+            )
+        };
+        if loaded != 0 { loaded } else { fallback }
     }
 
     pub(super) fn run_tray_message_loop(
@@ -871,25 +956,32 @@ mod win32 {
         unsafe {
             let hinst = GetModuleHandleW(ptr::null());
             let class_name = to_wide("ClashCraftTrayMessageWindowClass");
-            // Resource ID 1 is embedded by `apps/clashcraft/build.rs`; fallback to IDI_APPLICATION (32512).
-            let mut icon = LoadImageW(
-                hinst,
-                1usize,
+            let cx_sm = GetSystemMetrics(SM_CXSMICON).max(16);
+            let cy_sm = GetSystemMetrics(SM_CYSMICON).max(16);
+
+            let sys_fallback = LoadImageW(
+                0,
+                32512usize,
                 IMAGE_ICON,
                 0,
                 0,
-                LR_DEFAULTSIZE,
+                LR_DEFAULTSIZE | LR_SHARED,
             );
-            if icon == 0 {
-                icon = LoadImageW(
-                    0,
-                    32512usize,
-                    IMAGE_ICON,
-                    0,
-                    0,
-                    LR_DEFAULTSIZE | LR_SHARED,
-                );
-            }
+            let app_icon =
+                load_tray_icon_resource(hinst, RES_ICON_APP, cx_sm, cy_sm, sys_fallback);
+            let icons = TrayModeIcons {
+                idle: load_tray_icon_resource(hinst, RES_ICON_TRAY_IDLE, cx_sm, cy_sm, app_icon),
+                sys_proxy: load_tray_icon_resource(
+                    hinst,
+                    RES_ICON_TRAY_SYSPROXY,
+                    cx_sm,
+                    cy_sm,
+                    app_icon,
+                ),
+                tun: load_tray_icon_resource(hinst, RES_ICON_TRAY_TUN, cx_sm, cy_sm, app_icon),
+                dual: load_tray_icon_resource(hinst, RES_ICON_TRAY_DUAL, cx_sm, cy_sm, app_icon),
+            };
+            let wm_taskbar_created = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
 
             let wc = WndClassExW {
                 cb_size: std::mem::size_of::<WndClassExW>() as u32,
@@ -898,15 +990,16 @@ mod win32 {
                 cb_cls_extra: 0,
                 cb_wnd_extra: 0,
                 h_instance: hinst,
-                h_icon: icon,
+                h_icon: app_icon,
                 h_cursor: 0,
                 hbr_background: 0,
                 lpsz_menu_name: ptr::null(),
                 lpsz_class_name: class_name.as_ptr(),
-                h_icon_sm: icon,
+                h_icon_sm: app_icon,
             };
             let _ = RegisterClassExW(&wc);
 
+            // Hidden top-level window (never shown, zero taskbar entry) so Explorer restarts broadcast `TaskbarCreated`.
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -916,7 +1009,7 @@ mod win32 {
                 0,
                 0,
                 0,
-                -3isize, // HWND_MESSAGE
+                0,
                 0,
                 hinst,
                 ptr::null(),
@@ -929,14 +1022,14 @@ mod win32 {
                 shared: Arc::clone(&shared),
                 tx,
                 on_wake,
-                icon,
+                icons,
+                wm_taskbar_created,
             });
+            let initial_nid = ctx.current_nid(hwnd);
             let ctx_ptr = Box::into_raw(ctx);
             let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
 
-            let initial_tip = shared.lock().tooltip.clone();
-            let nid = make_nid(hwnd, icon, &initial_tip);
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            let _ = Shell_NotifyIconW(NIM_ADD, &initial_nid);
             hwnd_slot.store(hwnd, Ordering::Release);
 
             let mut msg = Msg {
@@ -955,5 +1048,28 @@ mod win32 {
             hwnd_slot.store(0, Ordering::Release);
             let _ = Box::from_raw(ctx_ptr);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TrayIconMode, TrayVisualState};
+
+    #[test]
+    fn tray_visual_state_resolves_all_four_proxy_icon_modes() {
+        let mut s = TrayVisualState::default();
+        assert_eq!(s.icon_mode(), TrayIconMode::Idle);
+
+        s.system_proxy = true;
+        s.tun_enabled = false;
+        assert_eq!(s.icon_mode(), TrayIconMode::SystemProxy);
+
+        s.system_proxy = false;
+        s.tun_enabled = true;
+        assert_eq!(s.icon_mode(), TrayIconMode::Tun);
+
+        s.system_proxy = true;
+        s.tun_enabled = true;
+        assert_eq!(s.icon_mode(), TrayIconMode::SystemProxyAndTun);
     }
 }

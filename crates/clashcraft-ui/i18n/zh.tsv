@@ -26,7 +26,14 @@
 	Error	异常
 	System Proxy	系统代理
 	System Proxy On	系统代理已开启
-	System Proxy Off	系统代理已关闭
+	System Proxy Off	未开启系统代理
+	TUN Active	TUN 已开启
+	System Proxy + TUN	系统代理 + TUN
+	Standby	待命
+	Local Gateway	本地代理网关
+	Loading proxy groups...	正在加载代理策略组...
+	Loading routing rules...	正在加载分流规则...
+	Proxy Engine Error	代理引擎异常
 	Route Windows WinINet / browser traffic through local mixed port	将系统与浏览器流量接管至本地混合端口
 	TUN Virtual NIC	TUN 虚拟网卡
 	Capture all TCP/UDP system traffic at L3 (requires Administrator)	接管全系统 TCP/UDP 三层流量（需管理员权限）
