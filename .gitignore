@@ -1,0 +1,5 @@
+/target/
+/dist/
+*.wixpdb
+*.pdb
+*.log

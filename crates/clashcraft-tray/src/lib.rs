@@ -1,0 +1,959 @@
+//! Isolated Win32 System Tray (`Shell_NotifyIconW`), native popup menu, zero-drop close-to-tray
+//! window visibility (`SW_HIDE` / `SW_SHOW`), and `HKCU\...\Run\ClashCraft` autostart helpers.
+//!
+//! All `unsafe` Win32 FFI in the ClashCraft repository is strictly confined to this crate with
+//! RAII resource guards (`PopupMenuGuard`, `RegKeyGuard`), keeping `clashcraft-core`,
+//! `clashcraft-ui`, and `apps/clashcraft` 100% `#![forbid(unsafe_code)]`.
+
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::todo,
+    clippy::unreachable
+)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+
+use parking_lot::Mutex;
+
+/// Live proxy & localization snapshot mirrored to the system tray menu and tooltip.
+#[derive(Clone, Debug)]
+pub struct TrayVisualState {
+    pub core_running: bool,
+    pub system_proxy: bool,
+    pub tun_enabled: bool,
+    /// `0 = Rule`, `1 = Global`, `2 = Direct`.
+    pub proxy_mode: u8,
+    pub is_zh: bool,
+    pub tooltip: String,
+}
+
+impl Default for TrayVisualState {
+    fn default() -> Self {
+        Self {
+            core_running: false,
+            system_proxy: false,
+            tun_enabled: false,
+            proxy_mode: 0,
+            is_zh: true,
+            tooltip: "ClashCraft".to_owned(),
+        }
+    }
+}
+
+/// User actions emitted from the ClashCraft system tray icon or popup menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    ShowMainWindow,
+    ToggleCore,
+    ToggleSystemProxy,
+    ToggleTun,
+    SetProxyMode(u8),
+    QuitApp,
+}
+
+static MAIN_WINDOW_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Records the top-level `HWND` of the main ClashCraft window so the tray thread and single-instance
+/// IPC wakeup can hide (`SW_HIDE`) or restore (`SW_SHOW` + `SetForegroundWindow`) it instantaneously.
+pub fn register_main_window_hwnd(hwnd: isize) {
+    if hwnd != 0 {
+        MAIN_WINDOW_HWND.store(hwnd, Ordering::Release);
+    }
+}
+
+/// Hides the registered main ClashCraft window to the system tray without terminating `mihomo.exe`.
+pub fn hide_main_window() -> bool {
+    let hwnd = MAIN_WINDOW_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        win32::hide_hwnd(hwnd);
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Restores and foregrounds the registered main ClashCraft window from the system tray.
+pub fn show_and_focus_main_window() -> bool {
+    let hwnd = MAIN_WINDOW_HWND.load(Ordering::Acquire);
+    if hwnd == 0 {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        win32::show_and_focus_hwnd(hwnd);
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Discovers the current process's visible top-level window if not yet registered, and caches it.
+pub fn discover_and_register_current_process_window() -> Option<isize> {
+    let existing = MAIN_WINDOW_HWND.load(Ordering::Acquire);
+    if existing != 0 {
+        return Some(existing);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(h) = win32::find_current_process_top_window() {
+            MAIN_WINDOW_HWND.store(h, Ordering::Release);
+            return Some(h);
+        }
+    }
+    None
+}
+
+/// Returns `true` when the active Windows user UI language is Chinese (`LANG_CHINESE = 0x04`).
+#[must_use]
+pub fn is_system_ui_language_zh() -> bool {
+    #[cfg(windows)]
+    {
+        win32::query_user_ui_lang_is_zh()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Checks whether `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ClashCraft` is registered.
+#[must_use]
+pub fn is_autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        win32::query_autostart_registered()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Registers or removes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ClashCraft` (no UAC).
+pub fn set_autostart_enabled(exe_path: &Path, enabled: bool, silent_minimized: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::write_autostart_registry(exe_path, enabled, silent_minimized)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe_path, enabled, silent_minimized);
+        Ok(())
+    }
+}
+
+/// RAII handle to the live background Win32 system tray icon & popup menu thread.
+pub struct ClashTrayHost {
+    shared: Arc<Mutex<TrayVisualState>>,
+    rx: Receiver<TrayAction>,
+    msg_hwnd: Arc<AtomicIsize>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ClashTrayHost {
+    /// Spawns the in-process system tray icon host. `on_wake` is invoked immediately whenever a
+    /// tray action arrives so `egui` wakes from idle without polling delay.
+    #[must_use]
+    pub fn spawn(initial: TrayVisualState, on_wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let shared = Arc::new(Mutex::new(initial));
+        let (tx, rx) = mpsc::channel();
+        let msg_hwnd = Arc::new(AtomicIsize::new(0));
+
+        #[cfg(windows)]
+        let worker = {
+            let shared_cl = Arc::clone(&shared);
+            let hwnd_slot = Arc::clone(&msg_hwnd);
+            thread::Builder::new()
+                .name("clashcraft-tray".to_owned())
+                .spawn(move || {
+                    win32::run_tray_message_loop(shared_cl, tx, on_wake, hwnd_slot);
+                })
+                .ok()
+        };
+        #[cfg(not(windows))]
+        let worker = {
+            let _ = (tx, on_wake);
+            None
+        };
+
+        Self {
+            shared,
+            rx,
+            msg_hwnd,
+            worker,
+        }
+    }
+
+    /// Pushes updated proxy state & tooltip text to the live tray icon.
+    pub fn update_state(&self, next: TrayVisualState) {
+        {
+            let mut guard = self.shared.lock();
+            if guard.core_running == next.core_running
+                && guard.system_proxy == next.system_proxy
+                && guard.tun_enabled == next.tun_enabled
+                && guard.proxy_mode == next.proxy_mode
+                && guard.is_zh == next.is_zh
+                && guard.tooltip == next.tooltip
+            {
+                return;
+            }
+            *guard = next;
+        }
+        #[cfg(windows)]
+        {
+            let h = self.msg_hwnd.load(Ordering::Acquire);
+            if h != 0 {
+                win32::post_refresh_tooltip(h);
+            }
+        }
+    }
+
+    /// Drains all pending tray menu / click actions without blocking.
+    pub fn drain_actions(&self) -> Vec<TrayAction> {
+        let mut out = Vec::new();
+        while let Ok(act) = self.rx.try_recv() {
+            out.push(act);
+        }
+        out
+    }
+}
+
+impl Drop for ClashTrayHost {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            let h = self.msg_hwnd.swap(0, Ordering::AcqRel);
+            if h != 0 {
+                win32::post_quit_to_tray_hwnd(h);
+            }
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::mpsc::Sender;
+
+    use parking_lot::Mutex;
+
+    use super::{TrayAction, TrayVisualState, show_and_focus_main_window};
+
+    type Hwnd = isize;
+    type Hmenu = isize;
+    type Hicon = isize;
+    type Hinstance = isize;
+    type Hkey = isize;
+    type Wparam = usize;
+    type Lparam = isize;
+    type Lresult = isize;
+
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WM_RBUTTONUP: u32 = 0x0205;
+    const WM_CONTEXTMENU: u32 = 0x007B;
+    const WM_APP: u32 = 0x8000;
+    const WM_TRAY_CALLBACK: u32 = WM_APP + 41;
+    const WM_TRAY_REFRESH: u32 = WM_APP + 42;
+
+    const NIM_ADD: u32 = 0x0000_0000;
+    const NIM_MODIFY: u32 = 0x0000_0001;
+    const NIM_DELETE: u32 = 0x0000_0002;
+    const NIF_MESSAGE: u32 = 0x0000_0001;
+    const NIF_ICON: u32 = 0x0000_0002;
+    const NIF_TIP: u32 = 0x0000_0004;
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTSIZE: u32 = 0x0000_0040;
+    const LR_SHARED: u32 = 0x0000_8000;
+
+    const MF_STRING: u32 = 0x0000_0000;
+    const MF_CHECKED: u32 = 0x0000_0008;
+    const MF_SEPARATOR: u32 = 0x0000_0800;
+    const MF_BYCOMMAND: u32 = 0x0000_0000;
+    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const TPM_BOTTOMALIGN: u32 = 0x0020;
+
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    const GWLP_USERDATA: i32 = -21;
+
+    const HKEY_CURRENT_USER: Hkey = -2147483647i32 as isize;
+    const KEY_READ: u32 = 0x20019;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+
+    const CMD_SHOW: usize = 1001;
+    const CMD_TOGGLE_CORE: usize = 1002;
+    const CMD_TOGGLE_SYS_PROXY: usize = 1003;
+    const CMD_TOGGLE_TUN: usize = 1004;
+    const CMD_MODE_RULE: usize = 1010;
+    const CMD_MODE_GLOBAL: usize = 1011;
+    const CMD_MODE_DIRECT: usize = 1012;
+    const CMD_QUIT: usize = 1099;
+
+    const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const RUN_VALUE_NAME: &str = "ClashCraft";
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct Msg {
+        hwnd: Hwnd,
+        message: u32,
+        wparam: Wparam,
+        lparam: Lparam,
+        time: u32,
+        pt: Point,
+    }
+
+    #[repr(C)]
+    struct WndClassExW {
+        cb_size: u32,
+        style: u32,
+        lpfn_wnd_proc: unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: Hinstance,
+        h_icon: Hicon,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: Hicon,
+    }
+
+    #[repr(C)]
+    struct Guid {
+        d1: u32,
+        d2: u16,
+        d3: u16,
+        d4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct NotifyIconDataW {
+        cb_size: u32,
+        h_wnd: Hwnd,
+        u_id: u32,
+        u_flags: u32,
+        u_callback_message: u32,
+        h_icon: Hicon,
+        sz_tip: [u16; 128],
+        dw_state: u32,
+        dw_state_mask: u32,
+        sz_info: [u16; 256],
+        u_timeout_or_version: u32,
+        sz_info_title: [u16; 64],
+        dw_info_flags: u32,
+        guid_item: Guid,
+        h_balloon_icon: Hicon,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> Hinstance;
+        fn GetCurrentProcessId() -> u32;
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
+        fn CreateWindowExW(
+            dw_ex_style: u32,
+            lp_class_name: *const u16,
+            lp_window_name: *const u16,
+            dw_style: u32,
+            x: i32,
+            y: i32,
+            n_width: i32,
+            n_height: i32,
+            h_wnd_parent: Hwnd,
+            h_menu: Hmenu,
+            h_instance: Hinstance,
+            lp_param: *const c_void,
+        ) -> Hwnd;
+        fn DestroyWindow(h_wnd: Hwnd) -> i32;
+        fn DefWindowProcW(h_wnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lparam) -> Lresult;
+        fn GetMessageW(lp_msg: *mut Msg, h_wnd: Hwnd, min: u32, max: u32) -> i32;
+        fn TranslateMessage(lp_msg: *const Msg) -> i32;
+        fn DispatchMessageW(lp_msg: *const Msg) -> Lresult;
+        fn PostMessageW(h_wnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lparam) -> i32;
+        fn PostQuitMessage(n_exit_code: i32);
+        fn SetWindowLongPtrW(h_wnd: Hwnd, n_index: i32, dw_new_long: isize) -> isize;
+        fn GetWindowLongPtrW(h_wnd: Hwnd, n_index: i32) -> isize;
+        fn LoadImageW(
+            h_inst: Hinstance,
+            name: usize,
+            r#type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> isize;
+        fn CreatePopupMenu() -> Hmenu;
+        fn DestroyMenu(h_menu: Hmenu) -> i32;
+        fn AppendMenuW(
+            h_menu: Hmenu,
+            u_flags: u32,
+            u_id_new_item: usize,
+            lp_new_item: *const u16,
+        ) -> i32;
+        fn SetMenuDefaultItem(h_menu: Hmenu, u_item: u32, f_by_pos: u32) -> i32;
+        fn CheckMenuRadioItem(
+            h_menu: Hmenu,
+            first: u32,
+            last: u32,
+            check: u32,
+            flags: u32,
+        ) -> i32;
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+        fn SetForegroundWindow(h_wnd: Hwnd) -> i32;
+        fn TrackPopupMenu(
+            h_menu: Hmenu,
+            u_flags: u32,
+            x: i32,
+            y: i32,
+            n_reserved: i32,
+            h_wnd: Hwnd,
+            prc_rect: *const c_void,
+        ) -> i32;
+        fn ShowWindow(h_wnd: Hwnd, n_cmd_show: i32) -> i32;
+        fn IsIconic(h_wnd: Hwnd) -> i32;
+        fn IsWindowVisible(h_wnd: Hwnd) -> i32;
+        fn GetWindowThreadProcessId(h_wnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
+        fn EnumWindows(
+            lp_enum_func: unsafe extern "system" fn(Hwnd, Lparam) -> i32,
+            l_param: Lparam,
+        ) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn Shell_NotifyIconW(dw_message: u32, lp_data: *const NotifyIconDataW) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            h_key: Hkey,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut Hkey,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: Hkey,
+            lp_value_name: *const u16,
+            lp_reserved: *const u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            h_key: Hkey,
+            lp_value_name: *const u16,
+            reserved: u32,
+            dw_type: u32,
+            lp_data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegDeleteValueW(h_key: Hkey, lp_value_name: *const u16) -> i32;
+        fn RegCloseKey(h_key: Hkey) -> i32;
+    }
+
+    struct PopupMenuGuard(Hmenu);
+    impl Drop for PopupMenuGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    let _ = DestroyMenu(self.0);
+                }
+            }
+        }
+    }
+
+    struct RegKeyGuard(Hkey);
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+    }
+
+    struct TrayThreadContext {
+        shared: Arc<Mutex<TrayVisualState>>,
+        tx: Sender<TrayAction>,
+        on_wake: Arc<dyn Fn() + Send + Sync>,
+        icon: Hicon,
+    }
+
+    impl TrayThreadContext {
+        fn emit(&self, act: TrayAction) {
+            let _ = self.tx.send(act);
+            (self.on_wake)();
+        }
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    fn fill_tip_buf(dst: &mut [u16; 128], text: &str) {
+        dst.fill(0);
+        for (slot, code) in dst
+            .iter_mut()
+            .take(127)
+            .zip(std::ffi::OsStr::new(text).encode_wide())
+        {
+            *slot = code;
+        }
+    }
+
+    fn make_nid(hwnd: Hwnd, icon: Hicon, tip: &str) -> NotifyIconDataW {
+        let mut nid = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            h_wnd: hwnd,
+            u_id: 1,
+            u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            u_callback_message: WM_TRAY_CALLBACK,
+            h_icon: icon,
+            sz_tip: [0; 128],
+            dw_state: 0,
+            dw_state_mask: 0,
+            sz_info: [0; 256],
+            u_timeout_or_version: 0,
+            sz_info_title: [0; 64],
+            dw_info_flags: 0,
+            guid_item: Guid {
+                d1: 0,
+                d2: 0,
+                d3: 0,
+                d4: [0; 8],
+            },
+            h_balloon_icon: 0,
+        };
+        fill_tip_buf(&mut nid.sz_tip, tip);
+        nid
+    }
+
+    pub(super) fn hide_hwnd(hwnd: Hwnd) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+
+    pub(super) fn show_and_focus_hwnd(hwnd: Hwnd) {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            if IsIconic(hwnd) != 0 {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    struct EnumSearch {
+        pid: u32,
+        found: Hwnd,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: Hwnd, lparam: Lparam) -> i32 {
+        let state = unsafe { &mut *(lparam as *mut EnumSearch) };
+        let mut win_pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, &mut win_pid);
+            if win_pid == state.pid && IsWindowVisible(hwnd) != 0 {
+                state.found = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+
+    pub(super) fn find_current_process_top_window() -> Option<Hwnd> {
+        let mut search = EnumSearch {
+            pid: unsafe { GetCurrentProcessId() },
+            found: 0,
+        };
+        unsafe {
+            let _ = EnumWindows(enum_proc, (&raw mut search) as Lparam);
+        }
+        (search.found != 0).then_some(search.found)
+    }
+
+    pub(super) fn post_refresh_tooltip(hwnd: Hwnd) {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_TRAY_REFRESH, 0, 0);
+        }
+    }
+
+    pub(super) fn post_quit_to_tray_hwnd(hwnd: Hwnd) {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+
+    pub(super) fn query_user_ui_lang_is_zh() -> bool {
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        (lang_id & 0x03FF) == 0x04
+    }
+
+    pub(super) fn query_autostart_registered() -> bool {
+        let sub = to_wide(RUN_SUBKEY);
+        let val = to_wide(RUN_VALUE_NAME);
+        let mut hkey: Hkey = 0;
+        let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if rc != 0 || hkey == 0 {
+            return false;
+        }
+        let _guard = RegKeyGuard(hkey);
+        let mut kind = 0u32;
+        let mut len = 0u32;
+        let q = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val.as_ptr(),
+                ptr::null(),
+                &mut kind,
+                ptr::null_mut(),
+                &mut len,
+            )
+        };
+        q == 0 && len > 2
+    }
+
+    pub(super) fn write_autostart_registry(
+        exe_path: &Path,
+        enabled: bool,
+        silent_minimized: bool,
+    ) -> Result<(), String> {
+        let sub = to_wide(RUN_SUBKEY);
+        let val = to_wide(RUN_VALUE_NAME);
+        let mut hkey: Hkey = 0;
+        let rc = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut hkey)
+        };
+        if rc != 0 || hkey == 0 {
+            return Err(format!("Failed to open HKCU Run registry key (code {rc})"));
+        }
+        let _guard = RegKeyGuard(hkey);
+        if enabled {
+            let cmd = if silent_minimized {
+                format!("\"{}\" --minimized", exe_path.display())
+            } else {
+                format!("\"{}\"", exe_path.display())
+            };
+            let wide = to_wide(&cmd);
+            let byte_len = u32::try_from(wide.len() * 2).unwrap_or(0);
+            let wrc = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    val.as_ptr(),
+                    0,
+                    REG_SZ,
+                    wide.as_ptr().cast::<u8>(),
+                    byte_len,
+                )
+            };
+            if wrc != 0 {
+                return Err(format!("Failed to write autostart value (code {wrc})"));
+            }
+        } else {
+            unsafe {
+                let _ = RegDeleteValueW(hkey, val.as_ptr());
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn show_popup_menu(hwnd: Hwnd, ctx: &TrayThreadContext) {
+        let snap = ctx.shared.lock().clone();
+        let hmenu = unsafe { CreatePopupMenu() };
+        if hmenu == 0 {
+            return;
+        }
+        let _guard = PopupMenuGuard(hmenu);
+
+        let (lbl_open, lbl_core, lbl_sys, lbl_tun, lbl_rule, lbl_glob, lbl_dir, lbl_quit) =
+            if snap.is_zh {
+                (
+                    "打开 ClashCraft",
+                    if snap.core_running {
+                        "停止内核"
+                    } else {
+                        "启动内核"
+                    },
+                    "系统代理",
+                    "TUN 虚拟网卡",
+                    "规则模式 (Rule)",
+                    "全局模式 (Global)",
+                    "直连模式 (Direct)",
+                    "退出 ClashCraft",
+                )
+            } else {
+                (
+                    "Open ClashCraft",
+                    if snap.core_running {
+                        "Stop Core"
+                    } else {
+                        "Start Core"
+                    },
+                    "System Proxy",
+                    "TUN Mode",
+                    "Rule Mode",
+                    "Global Mode",
+                    "Direct Mode",
+                    "Quit ClashCraft",
+                )
+            };
+
+        unsafe {
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_SHOW, to_wide(lbl_open).as_ptr());
+            let _ = SetMenuDefaultItem(hmenu, CMD_SHOW as u32, 0);
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+
+            let sys_flags = MF_STRING | if snap.system_proxy { MF_CHECKED } else { 0 };
+            let tun_flags = MF_STRING | if snap.tun_enabled { MF_CHECKED } else { 0 };
+            let _ = AppendMenuW(hmenu, sys_flags, CMD_TOGGLE_SYS_PROXY, to_wide(lbl_sys).as_ptr());
+            let _ = AppendMenuW(hmenu, tun_flags, CMD_TOGGLE_TUN, to_wide(lbl_tun).as_ptr());
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MODE_RULE, to_wide(lbl_rule).as_ptr());
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MODE_GLOBAL, to_wide(lbl_glob).as_ptr());
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MODE_DIRECT, to_wide(lbl_dir).as_ptr());
+            let active_mode_cmd = match snap.proxy_mode {
+                1 => CMD_MODE_GLOBAL as u32,
+                2 => CMD_MODE_DIRECT as u32,
+                _ => CMD_MODE_RULE as u32,
+            };
+            let _ = CheckMenuRadioItem(
+                hmenu,
+                CMD_MODE_RULE as u32,
+                CMD_MODE_DIRECT as u32,
+                active_mode_cmd,
+                MF_BYCOMMAND,
+            );
+
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_TOGGLE_CORE, to_wide(lbl_core).as_ptr());
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_QUIT, to_wide(lbl_quit).as_ptr());
+
+            let mut pt = Point { x: 0, y: 0 };
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = TrackPopupMenu(
+                hmenu,
+                TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+                pt.x,
+                pt.y,
+                0,
+                hwnd,
+                ptr::null(),
+            );
+        }
+    }
+
+    unsafe extern "system" fn tray_wnd_proc(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: Wparam,
+        lparam: Lparam,
+    ) -> Lresult {
+        let ptr_raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        let ctx_opt = (ptr_raw != 0).then(|| unsafe { &*(ptr_raw as *const TrayThreadContext) });
+
+        match msg {
+            WM_TRAY_CALLBACK => {
+                let ev = (lparam as u32) & 0xFFFF;
+                if let Some(ctx) = ctx_opt {
+                    if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
+                        let _ = show_and_focus_main_window();
+                        ctx.emit(TrayAction::ShowMainWindow);
+                    } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                        unsafe { show_popup_menu(hwnd, ctx) };
+                    }
+                }
+                0
+            }
+            WM_TRAY_REFRESH => {
+                if let Some(ctx) = ctx_opt {
+                    let tip = ctx.shared.lock().tooltip.clone();
+                    let nid = make_nid(hwnd, ctx.icon, &tip);
+                    unsafe {
+                        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                    }
+                }
+                0
+            }
+            WM_COMMAND => {
+                let cmd = wparam & 0xFFFF;
+                if let Some(ctx) = ctx_opt {
+                    match cmd {
+                        CMD_SHOW => {
+                            let _ = show_and_focus_main_window();
+                            ctx.emit(TrayAction::ShowMainWindow);
+                        }
+                        CMD_TOGGLE_CORE => ctx.emit(TrayAction::ToggleCore),
+                        CMD_TOGGLE_SYS_PROXY => ctx.emit(TrayAction::ToggleSystemProxy),
+                        CMD_TOGGLE_TUN => ctx.emit(TrayAction::ToggleTun),
+                        CMD_MODE_RULE => ctx.emit(TrayAction::SetProxyMode(0)),
+                        CMD_MODE_GLOBAL => ctx.emit(TrayAction::SetProxyMode(1)),
+                        CMD_MODE_DIRECT => ctx.emit(TrayAction::SetProxyMode(2)),
+                        CMD_QUIT => ctx.emit(TrayAction::QuitApp),
+                        _ => {}
+                    }
+                }
+                0
+            }
+            WM_CLOSE => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_DESTROY => {
+                let nid = make_nid(hwnd, 0, "");
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                    PostQuitMessage(0);
+                }
+                0
+            }
+            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    pub(super) fn run_tray_message_loop(
+        shared: Arc<Mutex<TrayVisualState>>,
+        tx: Sender<TrayAction>,
+        on_wake: Arc<dyn Fn() + Send + Sync>,
+        hwnd_slot: Arc<AtomicIsize>,
+    ) {
+        unsafe {
+            let hinst = GetModuleHandleW(ptr::null());
+            let class_name = to_wide("ClashCraftTrayMessageWindowClass");
+            // Resource ID 1 is embedded by `apps/clashcraft/build.rs`; fallback to IDI_APPLICATION (32512).
+            let mut icon = LoadImageW(
+                hinst,
+                1usize,
+                IMAGE_ICON,
+                0,
+                0,
+                LR_DEFAULTSIZE,
+            );
+            if icon == 0 {
+                icon = LoadImageW(
+                    0,
+                    32512usize,
+                    IMAGE_ICON,
+                    0,
+                    0,
+                    LR_DEFAULTSIZE | LR_SHARED,
+                );
+            }
+
+            let wc = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: tray_wnd_proc,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: icon,
+                h_cursor: 0,
+                hbr_background: 0,
+                lpsz_menu_name: ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: icon,
+            };
+            let _ = RegisterClassExW(&wc);
+
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                to_wide("ClashCraftTray").as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                -3isize, // HWND_MESSAGE
+                0,
+                hinst,
+                ptr::null(),
+            );
+            if hwnd == 0 {
+                return;
+            }
+
+            let ctx = Box::new(TrayThreadContext {
+                shared: Arc::clone(&shared),
+                tx,
+                on_wake,
+                icon,
+            });
+            let ctx_ptr = Box::into_raw(ctx);
+            let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
+
+            let initial_tip = shared.lock().tooltip.clone();
+            let nid = make_nid(hwnd, icon, &initial_tip);
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            hwnd_slot.store(hwnd, Ordering::Release);
+
+            let mut msg = Msg {
+                hwnd: 0,
+                message: 0,
+                wparam: 0,
+                lparam: 0,
+                time: 0,
+                pt: Point { x: 0, y: 0 },
+            };
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                let _ = TranslateMessage(&msg);
+                let _ = DispatchMessageW(&msg);
+            }
+
+            hwnd_slot.store(0, Ordering::Release);
+            let _ = Box::from_raw(ctx_ptr);
+        }
+    }
+}

@@ -1,0 +1,208 @@
+# ClashCraft Bilingual Catalog (English -> Simplified Chinese)
+	Overview	概览
+	Proxies	代理节点
+	Profiles	订阅配置
+	Connections	活跃连接
+	Rules	分流规则
+	Logs	控制台日志
+	Settings	偏好设置
+	Network	网络与路由
+	Inspector	监控与诊断
+	Rule	规则
+	Global	全局
+	Direct	直连
+	Run	启动
+	Stop	停止
+	Start Core	启动内核
+	Stop Core	停止内核
+	Restart Core	重启内核
+	Core Running	内核运行中
+	Core Stopped	内核未启动
+	Starting...	启动中...
+	Stopping...	停止中...
+	Downloading...	下载中...
+	Ready	就绪
+	Idle	空闲
+	Error	异常
+	System Proxy	系统代理
+	System Proxy On	系统代理已开启
+	System Proxy Off	系统代理已关闭
+	Route Windows WinINet / browser traffic through local mixed port	将系统与浏览器流量接管至本地混合端口
+	TUN Virtual NIC	TUN 虚拟网卡
+	Capture all TCP/UDP system traffic at L3 (requires Administrator)	接管全系统 TCP/UDP 三层流量（需管理员权限）
+	Virtual NIC active (Administrator)	虚拟网卡运行中（管理员）
+	Requires Administrator privileges	需要以管理员身份运行
+	Relaunch as Admin	管理员重启
+	Active Profile	当前订阅配置
+	No profile selected	未选择订阅配置
+	Builtin Direct Fallback	内置直连配置
+	{0} nodes	{0} 个节点
+	Expires {0}	到期 {0}
+	Traffic & Throughput	实时吞吐监控
+	Upload	上传
+	Download	下载
+	Total Upload	累计上传
+	Total Download	累计下载
+	Active Sockets	活跃连接数
+	Mixed Port	混合端口
+	Mixed Port {0}	混合端口 {0}
+	Mihomo Kernel Required	需要安装 Mihomo 代理内核
+	Download the official Mihomo (Clash Meta) core automatically, or select an existing local mihomo.exe binary.	一键自动下载官方 Mihomo (Clash Meta) 核心，或导入本地已有的 mihomo.exe 可执行文件。
+	Download Official Mihomo	下载官方 Mihomo 内核
+	Import Local mihomo.exe...	导入本地 mihomo.exe...
+	Kernel & Gateway	内核与网关
+	Allow LAN Connections	允许局域网设备连接
+	Share local mixed proxy port with phones and other LAN devices	允许同一局域网内的手机或其他设备连接代理端口
+	Auto-start Kernel on Launch	启动应用时自动运行内核
+	Start Mihomo proxy core automatically when ClashCraft opens	打开 ClashCraft 时自动拉起 Mihomo 代理内核
+	Latency Test URL	延迟测速地址
+	Save & Apply	保存并应用
+	Saved	已保存
+	Filter nodes...	筛选节点...
+	Filter profiles...	筛选订阅...
+	Filter connections...	筛选连接...
+	Filter rules...	筛选规则...
+	Filter console logs...	筛选日志...
+	Sort: Default	默认排序
+	Sort: Latency	按延迟排序
+	Sort: Name	按名称排序
+	Default	默认
+	Latency	按延迟
+	Name	按名称
+	Test All	全部测速
+	Test Latency	测速
+	Testing...	测速中...
+	Start the Mihomo kernel to view and switch proxy nodes	启动 Mihomo 内核后即可查看与切换代理节点
+	No proxy groups in active profile	当前配置中暂无代理策略组
+	No matching proxy nodes	没有匹配的代理节点
+	Import URL...	导入订阅链接...
+	Import YAML...	导入本地 YAML...
+	Update All	更新全部
+	Open Folder	打开配置目录
+	No Subscription Profiles	暂无订阅配置
+	Import a remote Clash / Mihomo subscription link or a local YAML file to begin routing.	导入 Clash / Mihomo 远程订阅链接或本地 YAML 配置文件即可开始使用。
+	Active	当前使用
+	Use	使用
+	Update	更新
+	Delete	删除
+	Local YAML	本地文件
+	Updated {0}	更新于 {0}
+	Add Subscription	添加远程订阅
+	Subscription URL	订阅链接
+	Profile Name	配置名称
+	Optional (auto-detected)	可选（默认自动识别）
+	Auto-update (hours)	自动更新间隔（小时）
+	Cancel	取消
+	Import	导入
+	Subscription URL must start with http:// or https://	订阅链接必须以 http:// 或 https:// 开头
+	Close All	断开全部
+	Close	断开
+	Host / Destination	目标主机
+	Network & Type	协议类型
+	Rule Match	命中规则
+	Proxy Chain	代理链路
+	Traffic	流量
+	Action	操作
+	No active connections	当前暂无活跃连接
+	Start the kernel to inspect live connections	启动内核后可实时检视活跃网络连接
+	Total {0} routing rules	共 {0} 条分流规则
+	Type	规则类型
+	Payload	匹配规则
+	Policy	目标策略
+	No matching rules	没有匹配的分流规则
+	Start the kernel to inspect routing rules	启动内核后可查看分流规则列表
+	All Levels	全部级别
+	Info	信息
+	Warning	警告
+	Copy Logs	复制全部
+	Clear	清空
+	No console output	暂无控制台日志输出
+	General & Appearance	常规与外观
+	Display Language	界面语言
+	System Default	跟随系统
+	Appearance	外观模式
+	Light	浅色
+	Dark	深色
+	System Tray & Startup	系统托盘与自启
+	Close Window to System Tray	关闭窗口时最小化至托盘
+	Keep Mihomo proxy connections running seamlessly in background	隐藏主窗口而不中断后台代理连接
+	Launch at Windows Sign-in	开机自动启动
+	Register ClashCraft under current-user startup items (no UAC)	登录 Windows 时自动在后台启动 ClashCraft
+	Start Minimized in Tray	启动时静默驻留托盘
+	Do not pop up main window during automatic sign-in startup	开机自启时直接隐藏至系统托盘
+	Proxy Engine & Network	代理内核与网络
+	Kernel Binary	内核可执行文件
+	Not installed	未安装
+	Replace mihomo.exe...	更换 mihomo.exe...
+	Data Directory	数据存储目录
+	Open Data Folder	打开数据目录
+	About ClashCraft	关于 ClashCraft
+	Version	当前版本
+	Pure-Rust Mihomo Desktop Client	纯 Rust Mihomo 原生桌面代理客户端
+	Starting proxy core...	正在启动代理内核...
+	Proxy core started	代理内核已启动
+	Proxy core stopped	代理内核已停止
+	Validating core binary...	正在校验内核文件...
+	Downloading official Mihomo core...	正在下载官方 Mihomo 内核...
+	Mihomo core ready: {ver}	Mihomo 内核已就绪：{ver}
+	Mihomo core not installed yet. Download or import mihomo.exe first.	尚未安装 Mihomo 内核，请先下载或导入 mihomo.exe。
+	Start the proxy core before enabling System Proxy.	请先启动代理内核，再开启系统代理。
+	System Proxy enabled	已开启系统代理
+	System Proxy restored	已还原系统代理设置
+	TUN mode enabled	已开启 TUN 虚拟网卡模式
+	TUN mode disabled	已关闭 TUN 虚拟网卡模式
+	Launching elevated ClashCraft for TUN mode...	正在请求管理员权限以开启 TUN 模式...
+	TUN mode requires administrator privileges. Restart ClashCraft as Administrator to enable TUN.	TUN 模式需要管理员权限，请以管理员身份重启 ClashCraft 后开启。
+	Pause	暂停
+	Resume	继续
+	Copied console logs to clipboard	已复制日志到剪贴板
+	Manage Profiles	管理订阅
+	Portable Mode	便携模式
+	Subscription	远程订阅
+	Quota Used	已用配额
+	Unlimited	不限流量
+	Refresh	刷新
+	Toggle Sidebar	展开/收起导航栏
+	Switch Theme	切换深浅外观
+	Minimize	最小化
+	Maximize	最大化
+	Restore	向下还原
+	Close Window	关闭窗口
+	Importing subscription...	正在导入订阅配置...
+	Imported profile: {name}	已导入订阅：{name}
+	Updating subscription...	正在更新订阅配置...
+	Updated profile: {name}	已更新订阅：{name}
+	Updating subscriptions...	正在批量更新订阅...
+	Updated {0} subscription(s)	已更新 {0} 个订阅配置
+	Importing local profile...	正在导入本地 YAML...
+	Port must be a number between 1024 and 65535.	端口必须是 1024 到 65535 之间的整数。
+	Proxy settings saved	代理设置已保存
+	Install ClashCraft	安装 ClashCraft
+	Update ClashCraft	更新 ClashCraft
+	Uninstall ClashCraft	卸载 ClashCraft
+	Detected installed version {ver}	检测到已安装版本 {ver}
+	Install Location	安装位置
+	Browse...	浏览...
+	Create Desktop Shortcut	创建桌面快捷方式
+	Launch ClashCraft at Sign-in	开机自动启动 ClashCraft
+	Remove saved profiles, Mihomo core, and local settings	同时删除已保存的订阅配置、Mihomo 内核与本地设置
+	Install Now	立即安装
+	Update Now	立即更新
+	Uninstall	卸载
+	Launch ClashCraft	启动 ClashCraft
+	Finish	完成
+	Retry	重试
+	Installing ClashCraft...	正在安装 ClashCraft...
+	Uninstalling ClashCraft...	正在卸载 ClashCraft...
+	Installation Complete	安装完成
+	Uninstallation Complete	卸载完成
+	Installation Failed	安装失败
+	Uninstallation Failed	卸载失败
+	Verifying package integrity...	正在校验安装包完整性...
+	Closing running ClashCraft instances...	正在平滑关闭运行中的 ClashCraft...
+	Deploying ClashCraft binaries...	正在部署 ClashCraft 程序文件...
+	Creating shortcuts and system registration...	正在创建快捷方式与系统应用注册...
+	ClashCraft is ready to use.	ClashCraft 已安装就绪，随时可以开始使用。
+	ClashCraft has been removed from your computer.	ClashCraft 已从您的电脑中移除。
+	Embedded installer payload not found in setup executable.	安装程序内未找到内嵌数据包。
+	Setup package integrity check (SHA-256) failed.	安装包 SHA-256 完整性校验失败。

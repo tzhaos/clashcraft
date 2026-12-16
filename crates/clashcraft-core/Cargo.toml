@@ -1,0 +1,21 @@
+[package]
+name = "clashcraft-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Headless Clash (mihomo) proxy kernel manager, runtime YAML synthesizer, REST API client, and RFC 6455 loopback WebSocket stream client for ClashCraft."
+
+[lints]
+workspace = true
+
+[dependencies]
+craft-win-shell.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+ureq.workspace = true
+zip.workspace = true

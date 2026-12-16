@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="ClashCraft"
+      Manufacturer="XCraft"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="B83F5C12-94A7-42E1-BD30-6C91A47F8E25"
+      Scope="perMachine"
+      Compressed="yes"
+      Codepage="utf-8"
+      Language="1033">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of ClashCraft is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="0" />
+    <Property Id="CREATE_DESKTOP_SHORTCUT" Value="0" Secure="yes" />
+
+    <Icon Id="ClashCraftIcon.exe" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="ClashCraftIcon.exe" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ClashCraft" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="5E7A19D4-82B3-4F61-9C45-3B18E7A20D94">
+        <File Id="ClashCraftExe" Source="$(var.GuiExe)" Name="clashcraft.exe" KeyPath="yes">
+          <Shortcut
+              Id="StartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="ClashCraft"
+              Description="Apple SwiftUI and Xcode styled Native Mihomo Desktop Client"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="ClashCraftIcon.exe"
+              IconIndex="0"
+              Advertise="yes" />
+        </File>
+      </Component>
+
+      <Component
+          Id="DesktopShortcutComponent"
+          Guid="9C2D64A8-31F5-4B07-A862-7E49C1B35F10"
+          Directory="DesktopFolder"
+          Condition="CREATE_DESKTOP_SHORTCUT = &quot;1&quot;">
+        <RegistryKey Root="HKMU" Key="Software\ClashCraft\Shortcuts">
+          <RegistryValue Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </RegistryKey>
+        <Shortcut
+            Id="ClashCraftDesktopShortcut"
+            Name="ClashCraft"
+            Description="Apple SwiftUI and Xcode styled Native Mihomo Desktop Client"
+            Target="[INSTALLFOLDER]clashcraft.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="ClashCraftIcon.exe"
+            IconIndex="0" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="ClashCraft" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+</Wix>

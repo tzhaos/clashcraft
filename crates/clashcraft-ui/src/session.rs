@@ -1,0 +1,1496 @@
+//! Process-wide lazy singleton session & async lifecycle host for **ClashCraft** (`mihomo`).
+//!
+//! Guarantees:
+//! - **Zero startup overhead**: allocates nothing and spawns zero threads/processes until opened or started.
+//! - **On-demand WS streaming**: `/traffic` runs only while core is running & tab is active;
+//!   `/connections` runs only on the `Connections` subtab; `/logs` runs only on the `Logs` subtab.
+//! - **Strict exit & disable fuse**: `shutdown_and_restore()` restores the user's pre-takeover WinINet
+//!   system proxy snapshot and kills `mihomo.exe` cleanly (also enforced on `Drop`).
+//! - **Isolated test mode**: when `isolated == true`, never mutates real HKCU proxy or spawns `mihomo.exe`.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use clashcraft_core::{
+    ClashApiClient, ClashCoreManager, ClashRuntimeState, ClashSettings, ConnectionsSnapshot,
+    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, LogEntry, LogLevel,
+    ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem, SystemProxyController,
+    TrafficSample, WsStreamConfig, clear_runtime_state, default_clash_data_dir,
+    discover_existing_core, download_official_mihomo_core, generate_minimal_fallback_yaml,
+    import_local_core, import_local_yaml_profile, import_remote_profile, load_runtime_state,
+    load_settings_from_dir, probe_core_binary, save_runtime_state, save_settings_to_dir,
+    stream_ws_text_frames, synthesize_runtime_yaml, update_remote_profile,
+};
+use parking_lot::Mutex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToastNotice {
+    pub tone: ToastTone,
+    pub message: String,
+    pub created_at: web_time::Instant,
+}
+
+const TRAFFIC_HISTORY_CAP: usize = 60;
+const LOG_BUFFER_CAP: usize = 500;
+
+type WakeCallback = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+/// Sorting order for nodes inside a Clash proxy group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProxySortMode {
+    #[default]
+    Default,
+    Latency,
+    Name,
+}
+
+impl ProxySortMode {
+    pub const ALL: [Self; 3] = [Self::Default, Self::Latency, Self::Name];
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Latency => "Latency",
+            Self::Name => "Name",
+        }
+    }
+}
+
+/// Modal draft state for importing a remote Clash subscription URL.
+#[derive(Clone, Debug)]
+pub struct AddSubscriptionDialogState {
+    pub url: String,
+    pub name: String,
+    pub interval_hours: String,
+    pub focus_once: bool,
+    pub error: Option<String>,
+}
+
+impl Default for AddSubscriptionDialogState {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            name: String::new(),
+            interval_hours: "24".to_owned(),
+            focus_once: true,
+            error: None,
+        }
+    }
+}
+
+/// Seven Navigator sections inside **ClashCraft**.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ClashViewTab {
+    #[default]
+    Overview,
+    Proxies,
+    Profiles,
+    Connections,
+    Rules,
+    Logs,
+    Settings,
+}
+
+impl ClashViewTab {
+    pub const ALL: [Self; 7] = [
+        Self::Overview,
+        Self::Proxies,
+        Self::Profiles,
+        Self::Connections,
+        Self::Rules,
+        Self::Logs,
+        Self::Settings,
+    ];
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview",
+            Self::Proxies => "Proxies",
+            Self::Profiles => "Profiles",
+            Self::Connections => "Connections",
+            Self::Rules => "Rules",
+            Self::Logs => "Logs",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+enum ClashEvent {
+    CoreProbed(Option<CoreProbeResult>),
+    CoreInstalled(Result<CoreProbeResult, String>),
+    CoreStarted(Result<CoreRunningInfo, String>),
+    CoreStopped,
+    ModeChanged(Result<ProxyMode, String>),
+    TunPatched {
+        enabled: bool,
+        result: Result<(), String>,
+    },
+    ConfigsVerified(Result<CoreConfigsSummary, String>),
+    ProxiesLoaded(Result<ProxiesSnapshot, String>),
+    NodeSelected {
+        group: String,
+        node: String,
+        result: Result<(), String>,
+    },
+    NodeDelayTested {
+        node: String,
+        result: Result<u32, String>,
+    },
+    GroupDelayTested {
+        group: String,
+        result: Result<HashMap<String, u32>, String>,
+    },
+    RulesLoaded(Result<Vec<RuleItem>, String>),
+    ConnectionsLoaded(Result<ConnectionsSnapshot, String>),
+    TrafficTick(TrafficSample),
+    LogReceived(LogEntry),
+    ProfilesChanged {
+        profiles: Vec<ProfileEntry>,
+        active_id: Option<String>,
+        notice: Option<(String, bool)>,
+    },
+    Notice {
+        text: String,
+        is_error: bool,
+    },
+}
+
+struct ManagedWsStream {
+    cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl ManagedWsStream {
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for ManagedWsStream {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Process-wide singleton host for **ClashCraft** (`mihomo`).
+pub struct ClashPanelHost {
+    isolated: bool,
+    initialized: bool,
+    data_dir: PathBuf,
+    pub active_view: ClashViewTab,
+    pub settings: ClashSettings,
+    pub core_probe: Option<CoreProbeResult>,
+    pub core_state: CoreState,
+    pub core_downloading: bool,
+    pub busy_label: Option<String>,
+    pub profiles: Vec<ProfileEntry>,
+    pub proxies: ProxiesSnapshot,
+    pub selected_group: Option<String>,
+    pub collapsed_groups: std::collections::HashSet<String>,
+    pub proxy_sort_mode: ProxySortMode,
+    pub node_search_query: String,
+    pub profile_search_query: String,
+    pub connections: ConnectionsSnapshot,
+    pub connection_search_query: String,
+    pub rules: Vec<RuleItem>,
+    pub rule_search_query: String,
+    pub logs: VecDeque<LogEntry>,
+    pub log_filter_level: Option<LogLevel>,
+    pub log_search_query: String,
+    pub log_paused: bool,
+    pub traffic_history: VecDeque<TrafficSample>,
+    pub testing_nodes: std::collections::HashSet<String>,
+    pub testing_group: Option<String>,
+    pub is_elevated: bool,
+    pub tun_needs_elevation_action: bool,
+    pub quit_for_elevation: bool,
+    pub live_tun_verified: Option<bool>,
+    pub add_sub_dialog: Option<AddSubscriptionDialogState>,
+    pub show_quick_settings: bool,
+    pub port_draft: String,
+    pub latency_url_draft: String,
+
+    pending_auto_start_with_tun: bool,
+    core_manager: Arc<Mutex<ClashCoreManager>>,
+    proxy_ctrl: SystemProxyController,
+    active_secret: String,
+    active_controller: String,
+    download_cancel: Option<Arc<AtomicBool>>,
+    traffic_stream: Option<ManagedWsStream>,
+    connections_stream: Option<ManagedWsStream>,
+    logs_stream: Option<ManagedWsStream>,
+
+    tx: Sender<ClashEvent>,
+    rx: Receiver<ClashEvent>,
+    waker: WakeCallback,
+    pending_notifications: Vec<ToastNotice>,
+}
+
+impl ClashPanelHost {
+    /// Creates a lazy, zero-overhead host (performs zero disk/network/process I/O until opened).
+    #[must_use]
+    pub fn new(isolated: bool) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            isolated,
+            initialized: false,
+            data_dir: default_clash_data_dir(),
+            active_view: ClashViewTab::Overview,
+            settings: ClashSettings::default(),
+            core_probe: None,
+            core_state: CoreState::Stopped,
+            core_downloading: false,
+            busy_label: None,
+            profiles: Vec::new(),
+            proxies: ProxiesSnapshot::default(),
+            selected_group: None,
+            collapsed_groups: std::collections::HashSet::new(),
+            proxy_sort_mode: ProxySortMode::Default,
+            node_search_query: String::new(),
+            profile_search_query: String::new(),
+            connections: ConnectionsSnapshot::default(),
+            connection_search_query: String::new(),
+            rules: Vec::new(),
+            rule_search_query: String::new(),
+            logs: VecDeque::with_capacity(LOG_BUFFER_CAP),
+            log_filter_level: None,
+            log_search_query: String::new(),
+            log_paused: false,
+            traffic_history: VecDeque::with_capacity(TRAFFIC_HISTORY_CAP),
+            testing_nodes: std::collections::HashSet::new(),
+            testing_group: None,
+            is_elevated: false,
+            tun_needs_elevation_action: false,
+            quit_for_elevation: false,
+            live_tun_verified: None,
+            add_sub_dialog: None,
+            show_quick_settings: false,
+            port_draft: ClashSettings::default().mixed_port.to_string(),
+            latency_url_draft: ClashSettings::default().latency_test_url,
+            pending_auto_start_with_tun: false,
+            core_manager: Arc::new(Mutex::new(ClashCoreManager::new())),
+            proxy_ctrl: SystemProxyController::new(),
+            active_secret: String::new(),
+            active_controller: String::new(),
+            download_cancel: None,
+            traffic_stream: None,
+            connections_stream: None,
+            logs_stream: None,
+            tx,
+            rx,
+            waker: Arc::new(Mutex::new(None)),
+            pending_notifications: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+
+    #[must_use]
+    pub const fn is_isolated(&self) -> bool {
+        self.isolated
+    }
+
+    #[must_use]
+    pub fn is_core_running(&self) -> bool {
+        matches!(self.core_state, CoreState::Running { .. })
+    }
+
+    #[must_use]
+    pub const fn is_system_proxy_active(&self) -> bool {
+        self.proxy_ctrl.is_active()
+    }
+
+    pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        *self.waker.lock() = Some(waker);
+    }
+
+    /// Lazily loads persisted `settings.json`, `profiles.json`, and probes `mihomo.exe` on first open.
+    pub fn ensure_initialized(&mut self) {
+        if self.initialized {
+            return;
+        }
+        self.initialized = true;
+        if self.isolated {
+            return;
+        }
+        self.is_elevated = SystemProxyController::is_process_elevated();
+        self.settings = load_settings_from_dir(&self.data_dir);
+        crate::i18n::set_language_code(&self.settings.language);
+        self.settings.autostart = clashcraft_tray::is_autostart_enabled();
+        if self.pending_auto_start_with_tun && self.is_elevated {
+            self.settings.tun_enabled = true;
+            self.save_settings();
+        }
+        self.port_draft = self.settings.mixed_port.to_string();
+        self.latency_url_draft = self.settings.latency_test_url.clone();
+        let store = ProfileStore::new(self.data_dir.clone());
+        self.profiles = store.list().unwrap_or_default();
+        if self.settings.active_profile_id.is_none()
+            && let Some(first) = self.profiles.first()
+        {
+            self.settings.active_profile_id = Some(first.id.clone());
+        }
+        self.probe_or_discover_core();
+    }
+
+    /// Invoked when ClashCraft launches with `--enable-tun` (e.g. elevated UAC relaunch for TUN).
+    pub fn request_enable_tun_on_startup(&mut self) {
+        self.pending_auto_start_with_tun = true;
+        if self.isolated {
+            self.settings.tun_enabled = true;
+            return;
+        }
+        self.ensure_initialized();
+        if self.is_elevated {
+            self.settings.tun_enabled = true;
+            self.save_settings();
+            if self.core_probe.is_some() && !self.is_core_running() {
+                self.pending_auto_start_with_tun = false;
+                self.start_core();
+            }
+        }
+    }
+
+    /// Relaunches an elevated ClashCraft instance with `--enable-tun` via UAC.
+    pub fn relaunch_elevated_for_tun(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.push_error("Unable to resolve current executable path");
+            return;
+        };
+        let exe_s = exe.to_string_lossy().into_owned();
+        match craft_win_shell::native_shell_execute("runas", &exe_s, Some("--enable-tun"), None) {
+            Ok(()) => {
+                self.tun_needs_elevation_action = false;
+                self.quit_for_elevation = true;
+            }
+            Err(err) => self.push_error(err),
+        }
+    }
+
+    /// Synchronizes UI state after `--tray-daemon` modifies proxy mode, system proxy, or TUN externally.
+    pub fn reload_external_state(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let disk_settings = load_settings_from_dir(&self.data_dir);
+        self.settings.mode = disk_settings.mode;
+        self.settings.tun_enabled = disk_settings.tun_enabled;
+        self.settings.system_proxy_enabled = disk_settings.system_proxy_enabled;
+        if let Some(rt) = load_runtime_state(&self.data_dir) {
+            self.settings.mode = rt.mode;
+            self.settings.tun_enabled = rt.tun_enabled;
+            self.settings.system_proxy_enabled = rt.system_proxy_enabled;
+            self.live_tun_verified = Some(rt.tun_enabled);
+        }
+        if self.is_core_running() {
+            self.refresh_configs_summary();
+        }
+    }
+
+    /// Drains async worker & WS stream events and keeps on-demand WS streams aligned with `tab_visible`.
+    pub fn poll(&mut self, tab_visible: bool) {
+        while let Ok(ev) = self.rx.try_recv() {
+            self.apply_event(ev);
+        }
+        self.sync_ws_streams(tab_visible);
+    }
+
+    pub fn take_notifications(&mut self) -> Vec<ToastNotice> {
+        std::mem::take(&mut self.pending_notifications)
+    }
+
+    #[must_use]
+    pub fn status_summary(&self) -> String {
+        match &self.core_state {
+            CoreState::Running { version, .. } => {
+                let mode = self.settings.mode.as_api_str().to_ascii_uppercase();
+                let proxy_lbl = if self.proxy_ctrl.is_active() {
+                    crate::i18n::tr("System Proxy On")
+                } else {
+                    crate::i18n::tr("System Proxy Off")
+                };
+                format!("{version}  ·  {mode}  ·  :{0}  ·  {proxy_lbl}", self.settings.mixed_port)
+            }
+            CoreState::Starting => crate::i18n::tr("Starting proxy core...").to_owned(),
+            CoreState::Stopped => crate::i18n::tr("Proxy core stopped").to_owned(),
+            CoreState::Error(err) => err.clone(),
+        }
+    }
+
+    pub fn save_settings(&self) {
+        if self.isolated {
+            return;
+        }
+        let _ = save_settings_to_dir(&self.data_dir, &self.settings);
+    }
+
+    fn sync_runtime_state(&self) {
+        if self.isolated {
+            return;
+        }
+        let state = ClashRuntimeState {
+            running: self.is_core_running(),
+            controller_addr: self.active_controller.clone(),
+            secret: self.active_secret.clone(),
+            mode: self.settings.mode,
+            system_proxy_enabled: self.proxy_ctrl.is_active(),
+            tun_enabled: self.live_tun_verified.unwrap_or(self.settings.tun_enabled),
+            mixed_port: self.settings.mixed_port,
+            system_proxy_bypass: self.settings.system_proxy_bypass.clone(),
+        };
+        let _ = save_runtime_state(&self.data_dir, &state);
+    }
+
+    fn clear_runtime_state_file(&self) {
+        if self.isolated {
+            return;
+        }
+        let _ = clear_runtime_state(&self.data_dir);
+    }
+
+    pub fn refresh_configs_summary(&mut self) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = client.get_configs_summary();
+            let _ = tx.send(ClashEvent::ConfigsVerified(res));
+            wake(&waker);
+        });
+    }
+
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Applies edited Quick Core Settings (`port_draft`, `latency_url_draft`) and hot-reloads if running.
+    pub fn apply_quick_settings(&mut self) {
+        let Ok(port) = self.port_draft.trim().parse::<u16>() else {
+            self.push_error(crate::i18n::tr("Port must be a number between 1024 and 65535."));
+            return;
+        };
+        if port < 1024 {
+            self.push_error(crate::i18n::tr("Port must be a number between 1024 and 65535."));
+            return;
+        }
+        let port_changed = self.settings.mixed_port != port;
+        self.settings.mixed_port = port;
+        let url = self.latency_url_draft.trim();
+        if !url.is_empty() {
+            self.settings.latency_test_url = url.to_owned();
+        }
+        self.save_settings();
+        self.sync_runtime_state();
+        if self.is_core_running() {
+            self.hot_reload_active_profile();
+            if port_changed && self.proxy_ctrl.is_active() {
+                let _ = self
+                    .proxy_ctrl
+                    .enable(self.settings.mixed_port, &self.settings.system_proxy_bypass);
+            }
+        }
+        self.push_success(crate::i18n::tr("Proxy settings saved"));
+    }
+
+    /// Triggers a context-aware refresh for the active Clash sub-view.
+    pub fn refresh_current_view(&mut self) {
+        match self.active_view {
+            ClashViewTab::Overview => {
+                if self.core_probe.is_none() {
+                    self.probe_or_discover_core();
+                }
+                if self.is_core_running() {
+                    self.refresh_proxies();
+                }
+            }
+            ClashViewTab::Proxies => self.refresh_proxies(),
+            ClashViewTab::Profiles => self.update_all_remote_profiles(),
+            ClashViewTab::Connections => {
+                if let Some(client) = self.api_client() {
+                    let tx = self.tx.clone();
+                    let waker = Arc::clone(&self.waker);
+                    thread::spawn(move || {
+                        let _ = tx.send(ClashEvent::ConnectionsLoaded(client.get_connections()));
+                        wake(&waker);
+                    });
+                }
+            }
+            ClashViewTab::Rules => self.refresh_rules(),
+            ClashViewTab::Logs | ClashViewTab::Settings => {}
+        }
+    }
+
+    /// Updates all stored remote subscription profiles sequentially off-thread.
+    pub fn update_all_remote_profiles(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let remote_ids: Vec<String> = self
+            .profiles
+            .iter()
+            .filter(|p| p.url.as_deref().is_some_and(|u| !u.trim().is_empty()))
+            .map(|p| p.id.clone())
+            .collect();
+        if remote_ids.is_empty() {
+            return;
+        }
+        self.busy_label = Some(crate::i18n::tr("Updating subscriptions...").to_owned());
+        let data_dir = self.data_dir.clone();
+        let core_exe = self.resolved_core_path();
+        let settings = self.settings.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let mut store = ProfileStore::new(data_dir);
+            let mut updated = 0usize;
+            let mut last_err = None;
+            for id in remote_ids {
+                match update_remote_profile(&mut store, &id, core_exe.as_deref(), &settings) {
+                    Ok(_) => updated += 1,
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            let profiles = store.list().unwrap_or_default();
+            let notice = if let Some(err) = last_err {
+                Some((err, true))
+            } else {
+                let n = updated.to_string();
+                Some((
+                    crate::i18n::tr_fmt("Updated {0} subscription(s)", &[("0", &n)]),
+                    false,
+                ))
+            };
+            let _ = tx.send(ClashEvent::ProfilesChanged {
+                profiles,
+                active_id: None,
+                notice,
+            });
+            wake(&waker);
+        });
+    }
+
+    /// Searches local paths for a verified `mihomo.exe` binary off-thread.
+    pub fn probe_or_discover_core(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let configured = self.settings.core_path.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = discover_existing_core(&data_dir, configured.as_deref());
+            let _ = tx.send(ClashEvent::CoreProbed(res));
+            wake(&waker);
+        });
+    }
+
+    /// Validates and installs a user-selected local `mihomo.exe` off-thread.
+    pub fn import_core_binary(&mut self, src_exe: PathBuf) {
+        if self.isolated {
+            return;
+        }
+        self.busy_label = Some(crate::i18n::tr("Validating core binary...").to_owned());
+        let data_dir = self.data_dir.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = import_local_core(&data_dir, &src_exe);
+            let _ = tx.send(ClashEvent::CoreInstalled(res));
+            wake(&waker);
+        });
+    }
+
+    /// Downloads the official Windows x64 `mihomo` release ZIP from GitHub Releases off-thread.
+    pub fn download_official_core(&mut self) {
+        if self.isolated || self.core_downloading {
+            return;
+        }
+        self.core_downloading = true;
+        self.busy_label = Some(crate::i18n::tr("Downloading official Mihomo core...").to_owned());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.download_cancel = Some(Arc::clone(&cancel));
+        let data_dir = self.data_dir.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = download_official_mihomo_core(&data_dir, &cancel);
+            let _ = tx.send(ClashEvent::CoreInstalled(res));
+            wake(&waker);
+        });
+    }
+
+    /// Starts the `mihomo` core off-thread using the active profile (or minimal fallback YAML).
+    pub fn start_core(&mut self) {
+        if self.isolated || matches!(self.core_state, CoreState::Starting | CoreState::Running { .. })
+        {
+            return;
+        }
+        let Some(core_exe) = self.resolved_core_path() else {
+            self.push_error(crate::i18n::tr("Mihomo core not installed yet. Download or import mihomo.exe first."));
+            return;
+        };
+        let profile_yaml = self.load_active_profile_yaml();
+        let data_dir = self.data_dir.clone();
+        let settings = self.settings.clone();
+        let mgr = Arc::clone(&self.core_manager);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        self.core_state = CoreState::Starting;
+        thread::spawn(move || {
+            let res = mgr.lock().start(&core_exe, &data_dir, &profile_yaml, &settings);
+            let _ = tx.send(ClashEvent::CoreStarted(res));
+            wake(&waker);
+        });
+    }
+
+    /// Stops `mihomo`, tears down all WS streams, and restores Windows system proxy cleanly.
+    pub fn stop_core(&mut self) {
+        self.stop_all_ws_streams();
+        if let Err(err) = self.proxy_ctrl.disable_and_restore() {
+            self.push_error(err);
+        }
+        self.settings.system_proxy_enabled = false;
+        self.core_manager.lock().stop();
+        self.core_state = CoreState::Stopped;
+        self.live_tun_verified = None;
+        self.active_controller.clear();
+        self.active_secret.clear();
+        self.proxies = ProxiesSnapshot::default();
+        self.connections = ConnectionsSnapshot::default();
+        self.rules.clear();
+        self.traffic_history.clear();
+        self.save_settings();
+        self.clear_runtime_state_file();
+        let _ = self.tx.send(ClashEvent::CoreStopped);
+    }
+
+    /// Switches routing mode (`Rule` / `Global` / `Direct`) live without restarting `mihomo`.
+    pub fn switch_mode(&mut self, mode: ProxyMode) {
+        self.settings.mode = mode;
+        self.save_settings();
+        self.sync_runtime_state();
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = client.patch_mode(mode).map(|()| mode);
+            let _ = tx.send(ClashEvent::ModeChanged(res));
+            wake(&waker);
+        });
+    }
+
+    /// Selects a proxy node inside a Selector group live.
+    pub fn select_node(&mut self, group: String, node: String) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let result = client.select_proxy(&group, &node);
+            let _ = tx.send(ClashEvent::NodeSelected {
+                group,
+                node,
+                result,
+            });
+            wake(&waker);
+        });
+    }
+
+    /// Tests single-node HTTP latency off-thread.
+    pub fn test_node_delay(&mut self, node: String) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        self.testing_nodes.insert(node.clone());
+        let url = self.settings.latency_test_url.clone();
+        let timeout = self.settings.latency_timeout_ms;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let result = client.test_node_delay(&node, &url, timeout);
+            let _ = tx.send(ClashEvent::NodeDelayTested { node, result });
+            wake(&waker);
+        });
+    }
+
+    /// Tests latency across all nodes in a proxy group off-thread.
+    pub fn test_group_delay(&mut self, group: String) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        self.testing_group = Some(group.clone());
+        let url = self.settings.latency_test_url.clone();
+        let timeout = self.settings.latency_timeout_ms;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let result = client.test_group_delay(&group, &url, timeout);
+            let _ = tx.send(ClashEvent::GroupDelayTested { group, result });
+            wake(&waker);
+        });
+    }
+
+    /// Toggles Windows WinINet system proxy takeover (using RAII snapshot & restore fuse).
+    pub fn toggle_system_proxy(&mut self, enable: bool) {
+        if self.isolated {
+            self.settings.system_proxy_enabled = enable;
+            return;
+        }
+        if enable {
+            if !self.is_core_running() {
+                self.push_error(crate::i18n::tr("Start the proxy core before enabling System Proxy."));
+                return;
+            }
+            match self
+                .proxy_ctrl
+                .enable(self.settings.mixed_port, &self.settings.system_proxy_bypass)
+            {
+                Ok(()) => {
+                    self.settings.system_proxy_enabled = true;
+                    self.save_settings();
+                    self.sync_runtime_state();
+                    self.push_success(crate::i18n::tr("System Proxy enabled"));
+                }
+                Err(err) => self.push_error(err),
+            }
+        } else {
+            match self.proxy_ctrl.disable_and_restore() {
+                Ok(()) => {
+                    self.settings.system_proxy_enabled = false;
+                    self.save_settings();
+                    self.sync_runtime_state();
+                    self.push_info(crate::i18n::tr("System Proxy restored"));
+                }
+                Err(err) => self.push_error(err),
+            }
+        }
+    }
+
+    /// Toggles TUN virtual NIC mode live via `PATCH /configs`, prompting for UAC elevation if needed.
+    pub fn toggle_tun(&mut self, enable: bool) {
+        if enable && !self.isolated && !self.is_elevated {
+            self.tun_needs_elevation_action = true;
+            self.push_error(crate::i18n::tr(
+                "TUN mode requires administrator privileges. Restart ClashCraft as Administrator to enable TUN.",
+            ));
+            return;
+        }
+        self.tun_needs_elevation_action = false;
+        self.settings.tun_enabled = enable;
+        self.save_settings();
+        self.sync_runtime_state();
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let stack = self.settings.tun_stack.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let result = client.patch_tun(enable, &stack);
+            let _ = tx.send(ClashEvent::TunPatched { enabled: enable, result });
+            wake(&waker);
+        });
+    }
+
+    /// Imports a remote subscription URL off-thread with optional `mihomo -t` validation.
+    pub fn import_remote_profile(&mut self, name: Option<String>, url: String) {
+        if self.isolated {
+            return;
+        }
+        self.busy_label = Some(crate::i18n::tr("Importing subscription...").to_owned());
+        let data_dir = self.data_dir.clone();
+        let core_exe = self.resolved_core_path();
+        let settings = self.settings.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let mut store = ProfileStore::new(data_dir);
+            match import_remote_profile(&mut store, name.as_deref(), &url, core_exe.as_deref(), &settings) {
+                Ok(entry) => {
+                    let profiles = store.list().unwrap_or_default();
+                    let _ = tx.send(ClashEvent::ProfilesChanged {
+                        profiles,
+                        active_id: Some(entry.id),
+                        notice: Some((
+                            crate::i18n::tr_fmt("Imported profile: {name}", &[("name", &entry.name)]),
+                            false,
+                        )),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(ClashEvent::Notice {
+                        text: err,
+                        is_error: true,
+                    });
+                }
+            }
+            wake(&waker);
+        });
+    }
+
+    /// Updates a stored remote subscription profile off-thread (rolls back cleanly on syntax error).
+    pub fn update_profile(&mut self, profile_id: String) {
+        if self.isolated {
+            return;
+        }
+        self.busy_label = Some(crate::i18n::tr("Updating subscription...").to_owned());
+        let data_dir = self.data_dir.clone();
+        let core_exe = self.resolved_core_path();
+        let settings = self.settings.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let mut store = ProfileStore::new(data_dir);
+            match update_remote_profile(&mut store, &profile_id, core_exe.as_deref(), &settings) {
+                Ok(entry) => {
+                    let profiles = store.list().unwrap_or_default();
+                    let _ = tx.send(ClashEvent::ProfilesChanged {
+                        profiles,
+                        active_id: None,
+                        notice: Some((
+                            crate::i18n::tr_fmt("Updated profile: {name}", &[("name", &entry.name)]),
+                            false,
+                        )),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(ClashEvent::Notice {
+                        text: err,
+                        is_error: true,
+                    });
+                }
+            }
+            wake(&waker);
+        });
+    }
+
+    /// Imports a local `.yaml` / `.yml` file off-thread.
+    pub fn import_local_profile(&mut self, src_path: PathBuf) {
+        if self.isolated {
+            return;
+        }
+        self.busy_label = Some(crate::i18n::tr("Importing local profile...").to_owned());
+        let data_dir = self.data_dir.clone();
+        let core_exe = self.resolved_core_path();
+        let settings = self.settings.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let mut store = ProfileStore::new(data_dir);
+            match import_local_yaml_profile(&mut store, &src_path, None, core_exe.as_deref(), &settings) {
+                Ok(entry) => {
+                    let profiles = store.list().unwrap_or_default();
+                    let _ = tx.send(ClashEvent::ProfilesChanged {
+                        profiles,
+                        active_id: Some(entry.id),
+                        notice: Some((
+                            crate::i18n::tr_fmt("Imported profile: {name}", &[("name", &entry.name)]),
+                            false,
+                        )),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(ClashEvent::Notice {
+                        text: err,
+                        is_error: true,
+                    });
+                }
+            }
+            wake(&waker);
+        });
+    }
+
+    /// Switches active profile and hot-reloads `runtime.yaml` if `mihomo` is running.
+    pub fn activate_profile(&mut self, profile_id: String) {
+        self.settings.active_profile_id = Some(profile_id);
+        self.save_settings();
+        if self.is_core_running() {
+            self.hot_reload_active_profile();
+        }
+    }
+
+    /// Deletes a stored profile from `ProfileStore`.
+    pub fn delete_profile(&mut self, profile_id: &str) {
+        if self.isolated {
+            return;
+        }
+        let store = ProfileStore::new(self.data_dir.clone());
+        match store.delete_profile(profile_id) {
+            Ok(true) => {
+                self.profiles = store.list().unwrap_or_default();
+                if self.settings.active_profile_id.as_deref() == Some(profile_id) {
+                    self.settings.active_profile_id = self.profiles.first().map(|p| p.id.clone());
+                    self.save_settings();
+                }
+            }
+            Ok(false) => {}
+            Err(err) => self.push_error(err),
+        }
+    }
+
+    pub fn refresh_proxies(&mut self) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = client.get_proxies();
+            let _ = tx.send(ClashEvent::ProxiesLoaded(res));
+            wake(&waker);
+        });
+    }
+
+    pub fn refresh_rules(&mut self) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = client.get_rules();
+            let _ = tx.send(ClashEvent::RulesLoaded(res));
+            wake(&waker);
+        });
+    }
+
+    pub fn close_connection(&mut self, id: String) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            if let Err(err) = client.close_connection(&id) {
+                let _ = tx.send(ClashEvent::Notice {
+                    text: err,
+                    is_error: true,
+                });
+            }
+            wake(&waker);
+        });
+    }
+
+    pub fn close_all_connections(&mut self) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            if let Err(err) = client.close_all_connections() {
+                let _ = tx.send(ClashEvent::Notice {
+                    text: err,
+                    is_error: true,
+                });
+            }
+            wake(&waker);
+        });
+    }
+
+    /// Deterministic shutdown & WinINet system proxy restoration fuse (invoked on exit, disable, and Drop).
+    pub fn shutdown_and_restore(&mut self) {
+        if let Some(cancel) = self.download_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.core_downloading = false;
+        self.stop_all_ws_streams();
+        if !self.isolated {
+            let _ = self.proxy_ctrl.disable_and_restore();
+        }
+        self.core_manager.lock().stop();
+        self.core_state = CoreState::Stopped;
+        self.live_tun_verified = None;
+        self.active_controller.clear();
+        self.active_secret.clear();
+        self.proxies = ProxiesSnapshot::default();
+        self.connections = ConnectionsSnapshot::default();
+        self.rules.clear();
+        self.traffic_history.clear();
+        self.clear_runtime_state_file();
+        self.initialized = false;
+    }
+
+    fn hot_reload_active_profile(&mut self) {
+        let Some(client) = self.api_client() else {
+            return;
+        };
+        let yaml = self.load_active_profile_yaml();
+        let runtime = synthesize_runtime_yaml(
+            &yaml,
+            &self.settings,
+            &self.active_controller,
+            &self.active_secret,
+        );
+        let runtime_path = self.data_dir.join("runtime.yaml");
+        if let Err(e) = fs::write(&runtime_path, runtime.as_bytes()) {
+            self.push_error(format!("Write runtime.yaml: {e}"));
+            return;
+        }
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            match client.reload_config(&runtime_path) {
+                Ok(()) => {
+                    if let Ok(snap) = client.get_proxies() {
+                        let _ = tx.send(ClashEvent::ProxiesLoaded(Ok(snap)));
+                    }
+                    if let Ok(rules) = client.get_rules() {
+                        let _ = tx.send(ClashEvent::RulesLoaded(Ok(rules)));
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(ClashEvent::Notice {
+                        text: err,
+                        is_error: true,
+                    });
+                }
+            }
+            wake(&waker);
+        });
+    }
+
+    fn api_client(&self) -> Option<ClashApiClient> {
+        if self.active_controller.is_empty() {
+            return None;
+        }
+        ClashApiClient::new(&self.active_controller, &self.active_secret).ok()
+    }
+
+    fn resolved_core_path(&self) -> Option<PathBuf> {
+        if let Some(p) = self.core_probe.as_ref().map(|r| r.path.clone())
+            && p.is_file()
+        {
+            return Some(p);
+        }
+        if let Some(p) = self.settings.core_path.clone()
+            && p.is_file()
+        {
+            return Some(p);
+        }
+        None
+    }
+
+    fn load_active_profile_yaml(&self) -> String {
+        let store = ProfileStore::new(self.data_dir.clone());
+        if let Some(id) = self.settings.active_profile_id.as_deref()
+            && let Ok(yaml) = store.read_yaml(id)
+        {
+            return yaml;
+        }
+        if let Some(first) = self.profiles.first()
+            && let Ok(yaml) = store.read_yaml(&first.id)
+        {
+            return yaml;
+        }
+        generate_minimal_fallback_yaml().to_owned()
+    }
+
+    fn apply_event(&mut self, ev: ClashEvent) {
+        match ev {
+            ClashEvent::CoreProbed(res) => {
+                if let Some(ref probe) = res {
+                    self.settings.core_path = Some(probe.path.clone());
+                }
+                self.core_probe = res;
+                if self.core_probe.is_some()
+                    && (self.pending_auto_start_with_tun || self.settings.auto_start_core)
+                    && !self.is_core_running()
+                {
+                    self.pending_auto_start_with_tun = false;
+                    self.start_core();
+                }
+            }
+            ClashEvent::CoreInstalled(res) => {
+                self.core_downloading = false;
+                self.download_cancel = None;
+                self.busy_label = None;
+                match res {
+                    Ok(probe) => {
+                        let ver = probe.version.clone();
+                        self.settings.core_path = Some(probe.path.clone());
+                        self.core_probe = Some(probe);
+                        self.save_settings();
+                        self.push_success(crate::i18n::tr_fmt(
+                            "Mihomo core ready: {ver}",
+                            &[("ver", &ver)],
+                        ));
+                    }
+                    Err(err) => self.push_error(err),
+                }
+            }
+            ClashEvent::CoreStarted(res) => match res {
+                Ok(info) => {
+                    self.active_controller = info.controller_addr.clone();
+                    self.active_secret = info.secret;
+                    self.core_state = CoreState::Running {
+                        version: info.version,
+                        controller_addr: info.controller_addr,
+                        pid: info.pid,
+                    };
+                    self.refresh_proxies();
+                    self.refresh_rules();
+                    self.refresh_configs_summary();
+                    if self.settings.system_proxy_enabled {
+                        self.toggle_system_proxy(true);
+                    }
+                    self.sync_runtime_state();
+                    self.push_success(crate::i18n::tr("Proxy core started"));
+                }
+                Err(err) => {
+                    self.core_state = CoreState::Error(err.clone());
+                    self.clear_runtime_state_file();
+                    self.push_error(err);
+                }
+            },
+            ClashEvent::CoreStopped => {}
+            ClashEvent::ModeChanged(Err(err)) => self.push_error(err),
+            ClashEvent::ModeChanged(Ok(_)) => {
+                self.sync_runtime_state();
+            }
+            ClashEvent::TunPatched { enabled, result } => match result {
+                Ok(()) => {
+                    self.live_tun_verified = Some(enabled);
+                    self.sync_runtime_state();
+                    self.refresh_configs_summary();
+                    if enabled {
+                        self.push_success(crate::i18n::tr("TUN mode enabled"));
+                    } else {
+                        self.push_info(crate::i18n::tr("TUN mode disabled"));
+                    }
+                }
+                Err(err) => {
+                    self.settings.tun_enabled = !enabled;
+                    self.save_settings();
+                    self.sync_runtime_state();
+                    self.push_error(err);
+                }
+            },
+            ClashEvent::ConfigsVerified(Ok(cfg)) => {
+                self.settings.mode = cfg.mode;
+                self.live_tun_verified = Some(cfg.tun_enabled);
+                self.sync_runtime_state();
+            }
+            ClashEvent::ConfigsVerified(Err(_)) => {}
+            ClashEvent::ProxiesLoaded(Ok(snap)) => {
+                if self.selected_group.as_deref().is_none_or(|g| {
+                    !snap.groups.iter().any(|item| item.name == g && !item.hidden)
+                }) {
+                    self.selected_group = snap
+                        .groups
+                        .iter()
+                        .find(|g| !g.hidden)
+                        .map(|g| g.name.clone());
+                }
+                self.proxies = snap;
+            }
+            ClashEvent::ProxiesLoaded(Err(err)) => self.push_error(err),
+            ClashEvent::NodeSelected {
+                group,
+                node,
+                result,
+            } => match result {
+                Ok(()) => {
+                    if let Some(g) = self.proxies.groups.iter_mut().find(|g| g.name == group) {
+                        g.now = node;
+                    }
+                }
+                Err(err) => self.push_error(err),
+            },
+            ClashEvent::NodeDelayTested { node, result } => {
+                self.testing_nodes.remove(&node);
+                if let Some(item) = self.proxies.nodes.get_mut(&node) {
+                    item.delay_ms = result.ok();
+                }
+            }
+            ClashEvent::GroupDelayTested { group, result } => {
+                if self.testing_group.as_deref() == Some(group.as_str()) {
+                    self.testing_group = None;
+                }
+                match result {
+                    Ok(map) => {
+                        for (name, ms) in map {
+                            if let Some(node) = self.proxies.nodes.get_mut(&name) {
+                                node.delay_ms = (ms > 0).then_some(ms);
+                            }
+                        }
+                    }
+                    Err(err) => self.push_error(err),
+                }
+            }
+            ClashEvent::RulesLoaded(Ok(rules)) => self.rules = rules,
+            ClashEvent::RulesLoaded(Err(err)) => self.push_error(err),
+            ClashEvent::ConnectionsLoaded(Ok(snap)) => self.connections = snap,
+            ClashEvent::ConnectionsLoaded(Err(_)) => {}
+            ClashEvent::TrafficTick(sample) => {
+                if self.traffic_history.len() >= TRAFFIC_HISTORY_CAP {
+                    self.traffic_history.pop_front();
+                }
+                self.traffic_history.push_back(sample);
+            }
+            ClashEvent::LogReceived(entry) => {
+                if !self.log_paused {
+                    if self.logs.len() >= LOG_BUFFER_CAP {
+                        self.logs.pop_front();
+                    }
+                    self.logs.push_back(entry);
+                }
+            }
+            ClashEvent::ProfilesChanged {
+                profiles,
+                active_id,
+                notice,
+            } => self.apply_profiles_changed(profiles, active_id, notice),
+            ClashEvent::Notice { text, is_error } => {
+                self.busy_label = None;
+                if is_error {
+                    self.push_error(text);
+                } else {
+                    self.push_info(text);
+                }
+            }
+        }
+    }
+
+    fn apply_profiles_changed(
+        &mut self,
+        profiles: Vec<ProfileEntry>,
+        active_id: Option<String>,
+        notice: Option<(String, bool)>,
+    ) {
+        self.busy_label = None;
+        self.profiles = profiles;
+        if let Some(id) = active_id {
+            self.settings.active_profile_id = Some(id);
+            self.save_settings();
+        }
+        if self.is_core_running() {
+            self.hot_reload_active_profile();
+        }
+        if let Some((msg, is_err)) = notice {
+            if is_err {
+                self.push_error(msg);
+            } else {
+                self.push_success(msg);
+            }
+        }
+    }
+
+    fn sync_ws_streams(&mut self, tab_visible: bool) {
+        let running = self.is_core_running() && !self.active_controller.is_empty();
+        let want_traffic = running && tab_visible;
+        let want_connections = running && tab_visible && self.active_view == ClashViewTab::Connections;
+        let want_logs = running && tab_visible && self.active_view == ClashViewTab::Logs;
+
+        if want_traffic && self.traffic_stream.is_none() {
+            self.traffic_stream = Some(self.spawn_traffic_stream());
+        } else if !want_traffic && let Some(mut s) = self.traffic_stream.take() {
+            s.stop();
+        }
+
+        if want_connections && self.connections_stream.is_none() {
+            self.connections_stream = Some(self.spawn_connections_stream());
+        } else if !want_connections && let Some(mut s) = self.connections_stream.take() {
+            s.stop();
+        }
+
+        if want_logs && self.logs_stream.is_none() {
+            self.logs_stream = Some(self.spawn_logs_stream());
+        } else if !want_logs && let Some(mut s) = self.logs_stream.take() {
+            s.stop();
+        }
+    }
+
+    fn stop_all_ws_streams(&mut self) {
+        if let Some(mut s) = self.traffic_stream.take() {
+            s.stop();
+        }
+        if let Some(mut s) = self.connections_stream.take() {
+            s.stop();
+        }
+        if let Some(mut s) = self.logs_stream.take() {
+            s.stop();
+        }
+    }
+
+    fn spawn_traffic_stream(&self) -> ManagedWsStream {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let addr = self.active_controller.clone();
+        let secret = self.active_secret.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let handle = thread::spawn(move || {
+            let _ = stream_ws_text_frames(
+                WsStreamConfig {
+                    controller_addr: &addr,
+                    path_and_query: "/traffic",
+                    secret: &secret,
+                },
+                &cancel_bg,
+                |msg| {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) {
+                        let sample = TrafficSample {
+                            up_bytes_per_sec: v.get("up").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                            down_bytes_per_sec: v.get("down").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                        };
+                        let _ = tx.send(ClashEvent::TrafficTick(sample));
+                        wake(&waker);
+                    }
+                },
+            );
+        });
+        ManagedWsStream {
+            cancel,
+            handle: Some(handle),
+        }
+    }
+
+    fn spawn_connections_stream(&self) -> ManagedWsStream {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let addr = self.active_controller.clone();
+        let secret = self.active_secret.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let handle = thread::spawn(move || {
+            let _ = stream_ws_text_frames(
+                WsStreamConfig {
+                    controller_addr: &addr,
+                    path_and_query: "/connections",
+                    secret: &secret,
+                },
+                &cancel_bg,
+                |msg| {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) {
+                        let snap = clashcraft_core::api_client::parse_connections_json(&v);
+                        let _ = tx.send(ClashEvent::ConnectionsLoaded(Ok(snap)));
+                        wake(&waker);
+                    }
+                },
+            );
+        });
+        ManagedWsStream {
+            cancel,
+            handle: Some(handle),
+        }
+    }
+
+    fn spawn_logs_stream(&self) -> ManagedWsStream {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let addr = self.active_controller.clone();
+        let secret = self.active_secret.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let handle = thread::spawn(move || {
+            let _ = stream_ws_text_frames(
+                WsStreamConfig {
+                    controller_addr: &addr,
+                    path_and_query: "/logs?level=info",
+                    secret: &secret,
+                },
+                &cancel_bg,
+                |msg| {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) {
+                        let level = v
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .map(LogLevel::from_api_str)
+                            .unwrap_or(LogLevel::Info);
+                        let payload = v
+                            .get("payload")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let ts = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
+                        let _ = tx.send(ClashEvent::LogReceived(LogEntry {
+                            level,
+                            payload,
+                            timestamp_secs: ts,
+                        }));
+                        wake(&waker);
+                    }
+                },
+            );
+        });
+        ManagedWsStream {
+            cancel,
+            handle: Some(handle),
+        }
+    }
+
+    /// Re-verifies a manually supplied path on disk without copying.
+    pub fn probe_explicit_path(&self, path: &Path) -> Result<CoreProbeResult, String> {
+        probe_core_binary(path)
+    }
+
+    pub fn push_info(&mut self, msg: impl Into<String>) {
+        self.pending_notifications.push(ToastNotice {
+            tone: ToastTone::Info,
+            message: msg.into(),
+            created_at: web_time::Instant::now(),
+        });
+    }
+
+    pub fn push_success(&mut self, msg: impl Into<String>) {
+        self.pending_notifications.push(ToastNotice {
+            tone: ToastTone::Success,
+            message: msg.into(),
+            created_at: web_time::Instant::now(),
+        });
+    }
+
+    pub fn push_error(&mut self, msg: impl Into<String>) {
+        self.pending_notifications.push(ToastNotice {
+            tone: ToastTone::Error,
+            message: msg.into(),
+            created_at: web_time::Instant::now(),
+        });
+    }
+}
+
+impl Drop for ClashPanelHost {
+    fn drop(&mut self) {
+        self.shutdown_and_restore();
+    }
+}
+
+fn wake(waker: &WakeCallback) {
+    if let Some(f) = waker.lock().clone() {
+        f();
+    }
+}

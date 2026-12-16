@@ -1,0 +1,48 @@
+[package]
+name = "clashcraft-ui"
+description = "Apple SwiftUI / Xcode-inspired native desktop proxy workbench UI for ClashCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+snapshot = ["craft-ui/snapshot", "craft-ui/suite"]
+
+[dependencies]
+clashcraft-core = { workspace = true }
+clashcraft-tray = { workspace = true }
+craft-app-kit = { workspace = true }
+craft-behavior = { workspace = true }
+craft-i18n = { workspace = true }
+craft-icons = { workspace = true }
+craft-theme = { workspace = true }
+craft-ui = { workspace = true, features = ["app", "system_fonts"] }
+craft-win-shell = { workspace = true }
+craft-window = { workspace = true }
+dirs = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+parking_lot = { workspace = true }
+png = { workspace = true }
+resvg = { workspace = true }
+rfd = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tiny-skia = { workspace = true }
+web-time = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+craft-win32 = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }
+tempfile = { workspace = true }
