@@ -18,13 +18,14 @@ use parking_lot::Mutex;
 
 use crate::fonts::{mono_font, paint_centered_galley, paint_galley_in_rect, ui_font};
 use crate::i18n::{format_bytes, tr};
-use crate::icons::{SfIcon, paint_app_logo, paint_macos_nav_badge};
+use crate::icons::{SfIcon, paint_app_logo, paint_macos_nav_badge, paint_sf_icon};
 use crate::session::{
-    AddSubscriptionDialogState, ClashPanelHost, ClashViewTab, ToastNotice, ToastTone,
+    AddSubscriptionDialogState, ClashPanelHost, ClashViewTab, InspectorSubTab, ToastNotice,
+    ToastTone,
 };
 use crate::swift_kit::{
     SwiftButtonStyle, paint_swift_spinner, swift_button, swift_search_field, swift_segmented,
-    swift_text_field, xcode_toolbar_icon_btn,
+    swift_text_field, swift_toggle, xcode_toolbar_icon_btn,
 };
 use crate::xcode_theme::{XcodeTheme, alpha_tint};
 
@@ -131,7 +132,7 @@ pub fn show_clashcraft_workbench(
 
     let detail_rect = Rect::from_min_max(Pos2::new(full.min.x + sidebar_w, full.min.y), full.max);
     let tb_rect = Rect::from_min_size(detail_rect.min, Vec2::new(detail_rect.width(), TOOLBAR_HEIGHT));
-    render_xcode_unified_toolbar(ctx, ui, tb_rect, host, frameless, theme, &mut out);
+    let lcd_anchor = render_xcode_unified_toolbar(ctx, ui, tb_rect, host, frameless, theme, &mut out);
 
     let canvas_rect = Rect::from_min_max(
         Pos2::new(detail_rect.min.x, tb_rect.max.y),
@@ -142,9 +143,7 @@ pub fn show_clashcraft_workbench(
             ClashViewTab::Overview => overview::show_overview_view(ui, host, theme),
             ClashViewTab::Proxies => proxies::show_proxies_view(ui, host, theme),
             ClashViewTab::Profiles => profiles::show_profiles_view(ui, host, theme),
-            ClashViewTab::Connections => tables::show_connections_view(ui, host, theme),
-            ClashViewTab::Rules => tables::show_rules_view(ui, host, theme),
-            ClashViewTab::Logs => tables::show_logs_view(ui, host, theme),
+            ClashViewTab::Inspector => tables::show_inspector_view(ui, host, theme),
             ClashViewTab::Settings => {
                 if settings::show_settings_view(ui, host, theme) {
                     out.theme_changed = true;
@@ -152,6 +151,12 @@ pub fn show_clashcraft_workbench(
             }
         }
     });
+
+    if host.show_lcd_popover
+        && let Some(anchor) = lcd_anchor
+    {
+        render_lcd_quick_popover(ctx, anchor, full, host, theme);
+    }
 
     if host.add_sub_dialog.is_some() {
         render_add_subscription_sheet(ctx, host, theme);
@@ -242,9 +247,8 @@ fn render_navigator_sidebar(
     let conn_cnt = host.connections.connections.len();
 
     ui.scope_builder(UiBuilder::new().max_rect(nav_rect), |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
 
-        paint_nav_group_label(ui, tr("Network"), theme);
         nav_sidebar_item(
             ui,
             host,
@@ -272,39 +276,18 @@ fn render_navigator_sidebar(
             (prof_cnt > 0).then(|| prof_cnt.to_string()),
             theme,
         );
-
-        ui.add_space(12.0);
-        paint_nav_group_label(ui, tr("Inspector"), theme);
         nav_sidebar_item(
             ui,
             host,
-            ClashViewTab::Connections,
+            ClashViewTab::Inspector,
             SfIcon::Connections,
             theme.teal,
             (conn_cnt > 0).then(|| conn_cnt.to_string()),
             theme,
         );
-        nav_sidebar_item(
-            ui,
-            host,
-            ClashViewTab::Rules,
-            SfIcon::Branch,
-            theme.purple,
-            (!host.rules.is_empty()).then(|| host.rules.len().to_string()),
-            theme,
-        );
-        nav_sidebar_item(
-            ui,
-            host,
-            ClashViewTab::Logs,
-            SfIcon::Terminal,
-            Color32::from_rgb(0x63, 0x66, 0x72),
-            None,
-            theme,
-        );
     });
 
-    // Bottom Settings & Kernel endpoint summary
+    // Bottom Settings & clickable proxy endpoint bar
     let foot_top = (rect.max.y - footer_h).max(hdr_rect.max.y + 40.0);
     ui.painter().line_segment(
         [
@@ -330,11 +313,25 @@ fn render_navigator_sidebar(
         );
     });
 
-    // Bottom live status strip (`● 127.0.0.1:7897` + `SYS` / `TUN` pills)
-    let strip_r = Rect::from_min_max(
-        Pos2::new(rect.min.x + 16.0, foot_top + 46.0),
-        Pos2::new(rect.max.x - 14.0, rect.max.y - 10.0),
+    // Bottom clickable live status strip (`● 127.0.0.1:7897` + `SYS` / `TUN` pills) — click to copy proxy env
+    let strip_outer = Rect::from_min_max(
+        Pos2::new(rect.min.x + 10.0, foot_top + 44.0),
+        Pos2::new(rect.max.x - 10.0, rect.max.y - 8.0),
     );
+    let strip_resp = ui
+        .interact(
+            strip_outer,
+            ui.scope_id().with("cc_sidebar_copy_proxy"),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tr("Click to copy terminal proxy command"));
+    if strip_resp.hovered() {
+        ui.painter()
+            .rect_filled(strip_outer, CornerRadius::same(6), theme.hover_bg);
+    }
+
+    let strip_r = strip_outer.shrink2(Vec2::new(6.0, 0.0));
     let sys_on =
         host.is_system_proxy_active() || (host.is_isolated() && host.settings.system_proxy_enabled);
     let tun_on = host.live_tun_verified.unwrap_or(host.settings.tun_enabled)
@@ -368,6 +365,10 @@ fn render_navigator_sidebar(
     if sys_on {
         let _ = paint_mini_sidebar_tag(p, tag_right, strip_r.center().y, "SYS", theme.accent);
     }
+
+    if strip_resp.clicked() {
+        host.copy_terminal_proxy_command(ui.ctx());
+    }
 }
 
 fn paint_mini_sidebar_tag(
@@ -383,20 +384,6 @@ fn paint_mini_sidebar_tag(
     painter.rect_filled(r, CornerRadius::same(4), alpha_tint(tint, 32));
     paint_galley_in_rect(painter, r, g, tint);
     r.min.x - 5.0
-}
-
-fn paint_nav_group_label(ui: &mut Ui, label: &str, theme: &XcodeTheme) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), ui_font(11.0), theme.tertiary_label);
-    paint_centered_galley(
-        ui.painter(),
-        r.min.x + 8.0,
-        r.center().y,
-        g,
-        theme.tertiary_label,
-    );
 }
 
 fn nav_sidebar_item(
@@ -496,7 +483,11 @@ fn nav_sidebar_item(
             ClashViewTab::Proxies if host.is_core_running() && host.proxies.groups.is_empty() => {
                 host.refresh_proxies();
             }
-            ClashViewTab::Rules if host.is_core_running() && host.rules.is_empty() => {
+            ClashViewTab::Inspector
+                if host.inspector_tab == InspectorSubTab::Rules
+                    && host.is_core_running()
+                    && host.rules.is_empty() =>
+            {
                 host.refresh_rules();
             }
             _ => {}
@@ -512,7 +503,7 @@ fn render_xcode_unified_toolbar(
     frameless: bool,
     theme: &XcodeTheme,
     out: &mut WorkbenchShellOut,
-) {
+) -> Option<Rect> {
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, theme.toolbar_bg);
     ui.painter().line_segment(
@@ -654,36 +645,38 @@ fn render_xcode_unified_toolbar(
                             theme,
                         );
                     }
-                    ClashViewTab::Connections => {
-                        let _ = swift_search_field(
-                            ui,
-                            "tb_search_conns",
-                            &mut host.connection_search_query,
-                            tr("Filter connections..."),
-                            search_w,
-                            theme,
-                        );
-                    }
-                    ClashViewTab::Rules => {
-                        let _ = swift_search_field(
-                            ui,
-                            "tb_search_rules",
-                            &mut host.rule_search_query,
-                            tr("Filter rules..."),
-                            search_w,
-                            theme,
-                        );
-                    }
-                    ClashViewTab::Logs => {
-                        let _ = swift_search_field(
-                            ui,
-                            "tb_search_logs",
-                            &mut host.log_search_query,
-                            tr("Filter console logs..."),
-                            search_w,
-                            theme,
-                        );
-                    }
+                    ClashViewTab::Inspector => match host.inspector_tab {
+                        InspectorSubTab::Connections => {
+                            let _ = swift_search_field(
+                                ui,
+                                "tb_search_conns",
+                                &mut host.connection_search_query,
+                                tr("Filter connections..."),
+                                search_w,
+                                theme,
+                            );
+                        }
+                        InspectorSubTab::Rules => {
+                            let _ = swift_search_field(
+                                ui,
+                                "tb_search_rules",
+                                &mut host.rule_search_query,
+                                tr("Filter rules..."),
+                                search_w,
+                                theme,
+                            );
+                        }
+                        InspectorSubTab::Logs => {
+                            let _ = swift_search_field(
+                                ui,
+                                "tb_search_logs",
+                                &mut host.log_search_query,
+                                tr("Filter console logs..."),
+                                search_w,
+                                theme,
+                            );
+                        }
+                    },
                     ClashViewTab::Overview | ClashViewTab::Settings => {}
                 }
             }
@@ -691,13 +684,13 @@ fn render_xcode_unified_toolbar(
         right_used_min_x = inner.response.rect.min.x;
     });
 
-    // 3. Center Xcode LCD Activity Pill (strictly clamped inside free space so zero overlap is possible)
+    // 3. Center clickable Xcode LCD Activity Pill (opens Quick Control Popover on click)
     let free_left = left_used_max_x + 10.0;
     let free_right = right_used_min_x - 10.0;
     let free_w = free_right - free_left;
     let mut lcd_rect_opt = None;
     if free_w >= 132.0 {
-        let desired_w = free_w.min(368.0);
+        let desired_w = free_w.min(410.0);
         let ideal_center = rect.center().x;
         let min_x = (ideal_center - desired_w * 0.5).clamp(free_left, free_right - desired_w);
         let lcd_r = Rect::from_min_size(
@@ -723,7 +716,6 @@ fn render_xcode_unified_toolbar(
                 "tb_drag_r",
                 Rect::from_min_max(Pos2::new(lcd_r.max.x, rect.min.y), Pos2::new(free_right, rect.max.y)),
             );
-            handle_toolbar_drag_zone(ctx, ui, "tb_drag_lcd", lcd_r);
         } else {
             handle_toolbar_drag_zone(
                 ctx,
@@ -733,6 +725,8 @@ fn render_xcode_unified_toolbar(
             );
         }
     }
+
+    lcd_rect_opt
 }
 
 fn handle_toolbar_drag_zone(ctx: &Context, ui: &mut Ui, id_salt: &str, zone: Rect) {
@@ -752,15 +746,35 @@ fn handle_toolbar_drag_zone(ctx: &Context, ui: &mut Ui, id_salt: &str, zone: Rec
 fn render_xcode_lcd_activity_pill(
     ui: &mut Ui,
     rect: Rect,
-    host: &ClashPanelHost,
+    host: &mut ClashPanelHost,
     theme: &XcodeTheme,
 ) {
+    let resp = ui
+        .interact(rect, ui.scope_id().with("cc_lcd_popover_trigger"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tr("Quick Control"));
+
+    let bg = if host.show_lcd_popover || resp.hovered() {
+        if theme.is_dark {
+            Color32::from_rgb(0x28, 0x2A, 0x31)
+        } else {
+            Color32::from_rgb(0xEC, 0xEE, 0xF3)
+        }
+    } else {
+        theme.lcd_bg
+    };
+    let border = if host.show_lcd_popover {
+        theme.accent
+    } else {
+        theme.lcd_border
+    };
+
     let p = ui.painter();
     p.rect(
         rect,
         CornerRadius::same(7),
-        theme.lcd_bg,
-        Stroke::new(1.0, theme.lcd_border),
+        bg,
+        Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
 
@@ -787,8 +801,15 @@ fn render_xcode_lcd_activity_pill(
         p.circle_filled(Pos2::new(dot_x, rect.center().y), 3.8, dot_col);
     }
 
-    // Right live speed meter when running (or isolated preview) & not busy
-    let mut text_right = rect.max.x - 10.0;
+    // Small chevron indicator on far right signaling interactive Xcode scheme switcher
+    let chev_r = Rect::from_center_size(
+        Pos2::new(rect.max.x - 12.0, rect.center().y),
+        Vec2::splat(10.5),
+    );
+    paint_sf_icon(p, chev_r, SfIcon::ChevronDown, theme.tertiary_label);
+
+    // Right live speed meter left of chevron
+    let mut text_right = chev_r.min.x - 6.0;
     let mut compact_speed_only = false;
     if !is_busy && (host.is_core_running() || host.is_isolated()) {
         let latest = host.traffic_history.back().copied().unwrap_or_default();
@@ -798,8 +819,8 @@ fn render_xcode_lcd_activity_pill(
             format_bytes(latest.down_bytes_per_sec)
         );
         let sg = p.layout_no_wrap(speed_txt, mono_font(10.5), theme.secondary_label);
-        if rect.width() >= 248.0 && sg.size().x + 96.0 < rect.width() {
-            let sx = rect.max.x - 10.0 - sg.size().x;
+        if rect.width() >= 264.0 && sg.size().x + 112.0 < rect.width() {
+            let sx = text_right - sg.size().x;
             paint_centered_galley(p, sx, rect.center().y, sg, theme.secondary_label);
             text_right = sx - 10.0;
             p.line_segment(
@@ -809,19 +830,13 @@ fn render_xcode_lcd_activity_pill(
                 ],
                 Stroke::new(1.0, theme.hairline),
             );
-        } else if sg.size().x + 30.0 <= rect.width() {
+        } else if sg.size().x + 42.0 <= rect.width() {
             paint_centered_galley(p, rect.min.x + 24.0, rect.center().y, sg, theme.secondary_label);
             compact_speed_only = true;
         }
     }
 
     if !compact_speed_only {
-        let mode_tag = match (sys_on, tun_on) {
-            (true, true) => tr("System Proxy + TUN"),
-            (false, true) => "TUN",
-            (true, false) => tr("System Proxy"),
-            (false, false) => tr("Standby"),
-        };
         let status_txt = if let Some(ref busy) = host.busy_label {
             busy.clone()
         } else {
@@ -829,8 +844,20 @@ fn render_xcode_lcd_activity_pill(
                 CoreState::Starting => tr("Starting proxy core...").to_owned(),
                 CoreState::Error(e) => e.clone(),
                 CoreState::Running { .. } | CoreState::Stopped => {
-                    let prof = active_profile_title(host);
-                    format!("{prof} · {mode_tag}")
+                    if let Some((node, delay)) = host.active_primary_node() {
+                        match delay {
+                            Some(ms) => format!("{node} · {ms}ms"),
+                            None => node,
+                        }
+                    } else {
+                        let mode_tag = match (sys_on, tun_on) {
+                            (true, true) => tr("System Proxy + TUN"),
+                            (false, true) => "TUN",
+                            (true, false) => tr("System Proxy"),
+                            (false, false) => tr("Standby"),
+                        };
+                        format!("{} · {mode_tag}", active_profile_title(host))
+                    }
                 }
             }
         };
@@ -839,6 +866,211 @@ fn render_xcode_lcd_activity_pill(
         let fitted = ellipsize_to_width(p, &status_txt, ui_font(11.5), avail_text_w);
         let tg = p.layout_no_wrap(fitted, ui_font(11.5), theme.label);
         paint_centered_galley(p, rect.min.x + 24.0, rect.center().y, tg, theme.label);
+    }
+
+    if resp.clicked() {
+        host.show_lcd_popover = !host.show_lcd_popover;
+    }
+}
+
+fn render_lcd_quick_popover(
+    ctx: &Context,
+    anchor: Rect,
+    window_rect: Rect,
+    host: &mut ClashPanelHost,
+    theme: &XcodeTheme,
+) {
+    let pop_w = 292.0_f32.min((window_rect.width() - 24.0).max(220.0));
+    let pop_x = (anchor.center().x - pop_w * 0.5)
+        .clamp(window_rect.min.x + 12.0, window_rect.max.x - pop_w - 12.0);
+    let pop_y = anchor.max.y + 6.0;
+
+    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+
+    let area_resp = egui::Area::new(Id::NULL.with("cc_lcd_quick_popover"))
+        .order(Order::Foreground)
+        .fade_in(false)
+        .fixed_pos(Pos2::new(pop_x, pop_y))
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(theme.popover_bg)
+                .stroke(Stroke::new(1.0, theme.card_border))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if theme.is_dark { 110 } else { 36 }),
+                })
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(pop_w - 24.0);
+                    let inner_w = pop_w - 24.0;
+
+                    // 1. Quick Takeover Toggles
+                    let sys_on = host.is_system_proxy_active()
+                        || (host.is_isolated() && host.settings.system_proxy_enabled);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr("System Proxy"))
+                                .font(ui_font(12.5))
+                                .color(theme.label),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if swift_toggle(ui, "pop_sys_proxy", sys_on, true, theme) {
+                                host.toggle_system_proxy(!sys_on);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    let tun_on = host.live_tun_verified.unwrap_or(host.settings.tun_enabled);
+                    let can_tun = host.is_elevated || host.is_isolated();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(tr("TUN Virtual NIC"))
+                                .font(ui_font(12.5))
+                                .color(theme.label),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if can_tun {
+                                if swift_toggle(ui, "pop_tun_sw", tun_on, true, theme) {
+                                    host.toggle_tun(!tun_on);
+                                }
+                            } else if swift_button(
+                                ui,
+                                tr("Relaunch as Admin"),
+                                SwiftButtonStyle::Bordered,
+                                Some(SfIcon::Shield),
+                                102.0,
+                                true,
+                                theme,
+                            ) {
+                                host.relaunch_elevated_for_tun();
+                                close = true;
+                            }
+                        });
+                    });
+
+                    // 2. Quick Profile Switcher
+                    if !host.profiles.is_empty() {
+                        ui.add_space(8.0);
+                        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [sep_r.left_center(), sep_r.right_center()],
+                            Stroke::new(1.0, theme.hairline),
+                        );
+                        ui.add_space(7.0);
+                        ui.label(
+                            egui::RichText::new(tr("Switch Profile"))
+                                .font(ui_font(11.0))
+                                .color(theme.tertiary_label),
+                        );
+                        ui.add_space(4.0);
+
+                        let active_id = host
+                            .settings
+                            .active_profile_id
+                            .clone()
+                            .or_else(|| host.profiles.first().map(|p| p.id.clone()));
+                        let prof_list: Vec<(String, String, bool)> = host
+                            .profiles
+                            .iter()
+                            .map(|p| (p.id.clone(), p.name.clone(), p.url.is_some()))
+                            .collect();
+
+                        for (id, name, _is_remote) in &prof_list {
+                            let is_cur = active_id.as_deref() == Some(id.as_str());
+                            let (rr, _) =
+                                ui.allocate_exact_size(Vec2::new(inner_w, 26.0), Sense::hover());
+                            let rresp = ui
+                                .interact(rr, ui.scope_id().with(("pop_prof", id)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if rresp.hovered() {
+                                ui.painter()
+                                    .rect_filled(rr, CornerRadius::same(6), theme.hover_bg);
+                            }
+                            if is_cur {
+                                paint_sf_icon(
+                                    ui.painter(),
+                                    Rect::from_center_size(
+                                        Pos2::new(rr.min.x + 12.0, rr.center().y),
+                                        Vec2::splat(12.0),
+                                    ),
+                                    SfIcon::Checkmark,
+                                    theme.accent,
+                                );
+                            }
+                            let clip = Rect::from_min_max(
+                                Pos2::new(rr.min.x + 24.0, rr.min.y),
+                                Pos2::new(rr.max.x - 6.0, rr.max.y),
+                            );
+                            let tp = ui.painter_at(clip);
+                            let fg = if is_cur { theme.accent } else { theme.label };
+                            let ng = tp.layout_no_wrap(name.clone(), ui_font(12.5), fg);
+                            paint_centered_galley(&tp, rr.min.x + 24.0, rr.center().y, ng, fg);
+                            if rresp.clicked() && !is_cur {
+                                host.activate_profile(id.clone());
+                                close = true;
+                            }
+                        }
+
+                        if let Some(cur_id) = active_id
+                            && host
+                                .profiles
+                                .iter()
+                                .any(|p| p.id == cur_id && p.url.is_some())
+                        {
+                            ui.add_space(6.0);
+                            if swift_button(
+                                ui,
+                                tr("Update Active Profile"),
+                                SwiftButtonStyle::Bordered,
+                                Some(SfIcon::Refresh),
+                                inner_w,
+                                host.busy_label.is_none(),
+                                theme,
+                            ) {
+                                host.update_profile(cur_id);
+                                close = true;
+                            }
+                        }
+                    }
+
+                    // 3. One-click copy terminal proxy command
+                    ui.add_space(8.0);
+                    let (sep2_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [sep2_r.left_center(), sep2_r.right_center()],
+                        Stroke::new(1.0, theme.hairline),
+                    );
+                    ui.add_space(8.0);
+                    if swift_button(
+                        ui,
+                        tr("Copy Terminal Proxy Command"),
+                        SwiftButtonStyle::Bordered,
+                        Some(SfIcon::Copy),
+                        inner_w,
+                        true,
+                        theme,
+                    ) {
+                        host.copy_terminal_proxy_command(ctx);
+                        close = true;
+                    }
+                });
+        });
+
+    if !close
+        && ctx.input(|i| i.pointer.any_pressed())
+        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+        && !area_resp.response.rect.contains(pos)
+        && !anchor.contains(pos)
+    {
+        close = true;
+    }
+
+    if close {
+        host.show_lcd_popover = false;
     }
 }
 
@@ -975,6 +1207,7 @@ fn render_add_subscription_sheet(ctx: &Context, host: &mut ClashPanelHost, theme
     let sheet_w = 440.0_f32.min((screen.width() - 32.0).max(280.0));
     egui::Area::new(Id::NULL.with("cc_add_sub_sheet"))
         .order(Order::Foreground)
+        .fade_in(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
             Frame::NONE

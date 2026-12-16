@@ -34,6 +34,18 @@
 	Loading proxy groups...	正在加载代理策略组...
 	Loading routing rules...	正在加载分流规则...
 	Proxy Engine Error	代理引擎异常
+	Quick Import Subscription	快速导入订阅
+	Paste a Clash / Mihomo subscription link to start immediately	粘贴 Clash / Mihomo 订阅链接，一步导入并启用
+	Import & Enable	导入并启用
+	Quick Node Switch	快捷节点切换
+	All Nodes	全部节点
+	Click to copy terminal proxy command	点击复制终端代理命令
+	Copied terminal proxy command ({0})	已复制终端代理命令（{0}）
+	Copy Terminal Proxy Command	复制终端代理命令
+	Quick Control	快捷控制
+	Switch Profile	切换订阅配置
+	Update Active Profile	更新当前订阅
+	Manage	管理
 	Route Windows WinINet / browser traffic through local mixed port	将系统与浏览器流量接管至本地混合端口
 	TUN Virtual NIC	TUN 虚拟网卡
 	Capture all TCP/UDP system traffic at L3 (requires Administrator)	接管全系统 TCP/UDP 三层流量（需管理员权限）

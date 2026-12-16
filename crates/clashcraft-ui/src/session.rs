@@ -92,27 +92,23 @@ impl Default for AddSubscriptionDialogState {
     }
 }
 
-/// Seven Navigator sections inside **ClashCraft**.
+/// Five clean Navigator sections inside **ClashCraft** (`4 + 1` progressive disclosure).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ClashViewTab {
     #[default]
     Overview,
     Proxies,
     Profiles,
-    Connections,
-    Rules,
-    Logs,
+    Inspector,
     Settings,
 }
 
 impl ClashViewTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 5] = [
         Self::Overview,
         Self::Proxies,
         Self::Profiles,
-        Self::Connections,
-        Self::Rules,
-        Self::Logs,
+        Self::Inspector,
         Self::Settings,
     ];
 
@@ -122,10 +118,30 @@ impl ClashViewTab {
             Self::Overview => "Overview",
             Self::Proxies => "Proxies",
             Self::Profiles => "Profiles",
+            Self::Inspector => "Inspector",
+            Self::Settings => "Settings",
+        }
+    }
+}
+
+/// Unified diagnostics sub-tabs inside [`ClashViewTab::Inspector`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum InspectorSubTab {
+    #[default]
+    Connections,
+    Rules,
+    Logs,
+}
+
+impl InspectorSubTab {
+    pub const ALL: [Self; 3] = [Self::Connections, Self::Rules, Self::Logs];
+
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
             Self::Connections => "Connections",
             Self::Rules => "Rules",
             Self::Logs => "Logs",
-            Self::Settings => "Settings",
         }
     }
 }
@@ -195,6 +211,7 @@ pub struct ClashPanelHost {
     initialized: bool,
     data_dir: PathBuf,
     pub active_view: ClashViewTab,
+    pub inspector_tab: InspectorSubTab,
     pub settings: ClashSettings,
     pub core_probe: Option<CoreProbeResult>,
     pub core_state: CoreState,
@@ -222,6 +239,9 @@ pub struct ClashPanelHost {
     pub quit_for_elevation: bool,
     pub live_tun_verified: Option<bool>,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
+    pub quick_sub_url: String,
+    pub quick_sub_error: Option<String>,
+    pub show_lcd_popover: bool,
     pub show_quick_settings: bool,
     pub port_draft: String,
     pub latency_url_draft: String,
@@ -253,6 +273,7 @@ impl ClashPanelHost {
             initialized: false,
             data_dir: default_clash_data_dir(),
             active_view: ClashViewTab::Overview,
+            inspector_tab: InspectorSubTab::Connections,
             settings: ClashSettings::default(),
             core_probe: None,
             core_state: CoreState::Stopped,
@@ -280,6 +301,9 @@ impl ClashPanelHost {
             quit_for_elevation: false,
             live_tun_verified: None,
             add_sub_dialog: None,
+            quick_sub_url: String::new(),
+            quick_sub_error: None,
+            show_lcd_popover: false,
             show_quick_settings: false,
             port_draft: ClashSettings::default().mixed_port.to_string(),
             latency_url_draft: ClashSettings::default().latency_test_url,
@@ -544,6 +568,45 @@ impl ClashPanelHost {
         self.push_success(crate::i18n::tr("Proxy settings saved"));
     }
 
+    /// Copies a ready-to-paste PowerShell terminal proxy command for the local mixed port.
+    pub fn copy_terminal_proxy_command(&mut self, ctx: &egui::Context) {
+        let port = self.settings.mixed_port;
+        let cmd = format!(
+            "$env:http_proxy=\"http://127.0.0.1:{port}\"; $env:https_proxy=\"http://127.0.0.1:{port}\"; $env:all_proxy=\"socks5://127.0.0.1:{port}\""
+        );
+        ctx.copy_text(cmd);
+        let endpoint = format!("127.0.0.1:{port}");
+        self.push_success(crate::i18n::tr_fmt(
+            "Copied terminal proxy command ({0})",
+            &[("0", &endpoint)],
+        ));
+    }
+
+    /// Returns the primary selectable proxy group and its currently active node name + latency.
+    #[must_use]
+    pub fn primary_group(&self) -> Option<&clashcraft_core::ProxyGroup> {
+        if let Some(sel) = self.selected_group.as_deref()
+            && let Some(g) = self.proxies.groups.iter().find(|g| g.name == sel && !g.hidden)
+        {
+            return Some(g);
+        }
+        self.proxies
+            .groups
+            .iter()
+            .find(|g| !g.hidden && g.group_type.is_selectable())
+            .or_else(|| self.proxies.groups.iter().find(|g| !g.hidden))
+    }
+
+    #[must_use]
+    pub fn active_primary_node(&self) -> Option<(String, Option<u32>)> {
+        let g = self.primary_group()?;
+        if g.now.is_empty() {
+            return None;
+        }
+        let delay = self.proxies.nodes.get(&g.now).and_then(|n| n.delay_ms);
+        Some((g.now.clone(), delay))
+    }
+
     /// Triggers a context-aware refresh for the active Clash sub-view.
     pub fn refresh_current_view(&mut self) {
         match self.active_view {
@@ -557,18 +620,21 @@ impl ClashPanelHost {
             }
             ClashViewTab::Proxies => self.refresh_proxies(),
             ClashViewTab::Profiles => self.update_all_remote_profiles(),
-            ClashViewTab::Connections => {
-                if let Some(client) = self.api_client() {
-                    let tx = self.tx.clone();
-                    let waker = Arc::clone(&self.waker);
-                    thread::spawn(move || {
-                        let _ = tx.send(ClashEvent::ConnectionsLoaded(client.get_connections()));
-                        wake(&waker);
-                    });
+            ClashViewTab::Inspector => match self.inspector_tab {
+                InspectorSubTab::Connections => {
+                    if let Some(client) = self.api_client() {
+                        let tx = self.tx.clone();
+                        let waker = Arc::clone(&self.waker);
+                        thread::spawn(move || {
+                            let _ = tx.send(ClashEvent::ConnectionsLoaded(client.get_connections()));
+                            wake(&waker);
+                        });
+                    }
                 }
-            }
-            ClashViewTab::Rules => self.refresh_rules(),
-            ClashViewTab::Logs | ClashViewTab::Settings => {}
+                InspectorSubTab::Rules => self.refresh_rules(),
+                InspectorSubTab::Logs => {}
+            },
+            ClashViewTab::Settings => {}
         }
     }
 
@@ -1324,8 +1390,14 @@ impl ClashPanelHost {
     fn sync_ws_streams(&mut self, tab_visible: bool) {
         let running = self.is_core_running() && !self.active_controller.is_empty();
         let want_traffic = running && tab_visible;
-        let want_connections = running && tab_visible && self.active_view == ClashViewTab::Connections;
-        let want_logs = running && tab_visible && self.active_view == ClashViewTab::Logs;
+        let want_connections = running
+            && tab_visible
+            && self.active_view == ClashViewTab::Inspector
+            && self.inspector_tab == InspectorSubTab::Connections;
+        let want_logs = running
+            && tab_visible
+            && self.active_view == ClashViewTab::Inspector
+            && self.inspector_tab == InspectorSubTab::Logs;
 
         if want_traffic && self.traffic_stream.is_none() {
             self.traffic_stream = Some(self.spawn_traffic_stream());

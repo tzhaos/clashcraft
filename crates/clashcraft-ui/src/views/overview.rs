@@ -1,24 +1,35 @@
-//! Overview dashboard: SwiftUI `Form(.grouped)` cards + Xcode Instruments dual-series throughput chart.
+//! Overview dashboard: 1-screen smart control hub (zero-friction quick import, proxy takeover,
+//! inline profile update, quick node switch, and compact Xcode Instruments throughput chart).
 
+use clashcraft_core::ProxyGroup;
 use egui::{
-    Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Sense, Shape, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::fonts::{mono_font, paint_centered_galley, ui_font};
+use crate::fonts::{mono_font, paint_centered_galley, paint_galley_in_rect, ui_font};
 use crate::i18n::{format_bytes, format_unix_time, tr, tr_fmt};
 use crate::icons::SfIcon;
 use crate::session::{ClashPanelHost, ClashViewTab};
 use crate::swift_kit::{
-    SwiftButtonStyle, paint_swift_progress_bar, swift_button, swift_form_row, swift_grouped_card,
-    swift_section_header, swift_text_field, swift_toggle,
+    SwiftButtonStyle, paint_swift_progress_bar, paint_swift_spinner, swift_button, swift_form_row,
+    swift_grouped_card, swift_section_header, swift_text_field, swift_toggle,
 };
-use crate::views::{active_profile_title, swift_detail_scroll};
+use crate::views::{
+    FilePickTarget, active_profile_title, swift_detail_scroll, trigger_async_file_pick,
+};
 use crate::xcode_theme::{XcodeTheme, alpha_tint};
 
 pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
     swift_detail_scroll(ui, "cc_overview_scroll", |ui, width| {
-        // Top 2-column grid when width >= 620px, stacked otherwise
+        // 0. Zero-friction first-run hero when no subscription has been imported yet
+        if host.profiles.is_empty() {
+            swift_section_header(ui, tr("Quick Import Subscription"), theme);
+            render_quick_import_card(ui, width, host, theme);
+            ui.add_space(16.0);
+        }
+
+        // 1. Top 2-column grid: Network Takeover + Active Profile (with inline Update)
         if width >= 620.0 {
             let gap = 14.0;
             let left_w = ((width - gap) * 0.54).round();
@@ -44,14 +55,110 @@ pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
             render_active_profile_card(ui, width, host, theme);
         }
 
-        ui.add_space(18.0);
+        // 2. Pinned Primary Proxy Group quick-switch grid (zero extra navigation for 90% daily use)
+        if let Some(primary) = host.primary_group().cloned() {
+            ui.add_space(16.0);
+            render_quick_node_switch_section(ui, width, host, &primary, theme);
+        }
+
+        // 3. Compact Xcode Instruments Throughput Card
+        ui.add_space(16.0);
         swift_section_header(ui, tr("Traffic & Throughput"), theme);
         render_instruments_traffic_card(ui, width, host, theme);
-
-        ui.add_space(18.0);
-        swift_section_header(ui, tr("Local Gateway"), theme);
-        render_gateway_card(ui, width, host, theme);
     });
+}
+
+fn render_quick_import_card(
+    ui: &mut Ui,
+    width: f32,
+    host: &mut ClashPanelHost,
+    theme: &XcodeTheme,
+) {
+    Frame::NONE
+        .fill(theme.card_bg)
+        .stroke(Stroke::new(1.0, theme.card_border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            let inner_w = (width - 32.0).max(200.0);
+            ui.set_width(inner_w);
+
+            ui.label(
+                egui::RichText::new(tr(
+                    "Paste a Clash / Mihomo subscription link to start immediately",
+                ))
+                .font(ui_font(12.0))
+                .color(theme.secondary_label),
+            );
+            ui.add_space(8.0);
+
+            let btn_import_w = 104.0;
+            let btn_yaml_w = 122.0;
+            let gap = 8.0;
+            let field_w = (inner_w - btn_import_w - btn_yaml_w - gap * 2.0).max(120.0);
+            let mut submit = false;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let out = swift_text_field(
+                    ui,
+                    "ov_quick_sub_url",
+                    &mut host.quick_sub_url,
+                    "https://example.com/api/v1/client/subscribe?token=...",
+                    field_w,
+                    host.quick_sub_error.is_some(),
+                    theme,
+                );
+                if out.changed {
+                    host.quick_sub_error = None;
+                }
+                if out.submitted {
+                    submit = true;
+                }
+                if swift_button(
+                    ui,
+                    tr("Import & Enable"),
+                    SwiftButtonStyle::Prominent,
+                    Some(SfIcon::Plus),
+                    btn_import_w,
+                    host.busy_label.is_none(),
+                    theme,
+                ) {
+                    submit = true;
+                }
+                if swift_button(
+                    ui,
+                    tr("Import YAML..."),
+                    SwiftButtonStyle::Bordered,
+                    Some(SfIcon::DocBadge),
+                    btn_yaml_w,
+                    host.busy_label.is_none(),
+                    theme,
+                ) {
+                    trigger_async_file_pick(ui.ctx(), FilePickTarget::LocalYaml);
+                }
+            });
+
+            if let Some(ref err) = host.quick_sub_error {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(err).font(ui_font(11.5)).color(theme.red));
+            }
+
+            if submit {
+                let url = host.quick_sub_url.trim().to_owned();
+                if url.starts_with("http://") || url.starts_with("https://") {
+                    host.quick_sub_url.clear();
+                    host.quick_sub_error = None;
+                    host.import_remote_profile(None, url);
+                    if !host.is_system_proxy_active() && !host.settings.tun_enabled {
+                        host.toggle_system_proxy(true);
+                    }
+                } else {
+                    host.quick_sub_error =
+                        Some(tr("Subscription URL must start with http:// or https://").to_owned());
+                }
+            }
+        });
 }
 
 fn render_proxy_takeover_card(
@@ -153,16 +260,31 @@ fn render_active_profile_card(
                         .color(theme.label),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if swift_button(
                         ui,
-                        tr("Manage Profiles"),
+                        tr("Manage"),
                         SwiftButtonStyle::Bordered,
                         None,
-                        92.0,
+                        60.0,
                         true,
                         theme,
                     ) {
                         host.active_view = ClashViewTab::Profiles;
+                    }
+                    if let Some(ref prof) = active_prof
+                        && prof.url.is_some()
+                        && swift_button(
+                            ui,
+                            tr("Update"),
+                            SwiftButtonStyle::Bordered,
+                            Some(SfIcon::Refresh),
+                            72.0,
+                            host.busy_label.is_none(),
+                            theme,
+                        )
+                    {
+                        host.update_profile(prof.id.clone());
                     }
                 });
             });
@@ -231,6 +353,205 @@ fn render_active_profile_card(
         });
 }
 
+fn render_quick_node_switch_section(
+    ui: &mut Ui,
+    width: f32,
+    host: &mut ClashPanelHost,
+    group: &ProxyGroup,
+    theme: &XcodeTheme,
+) {
+    // Section header with inline Test Latency & All Nodes shortcut
+    ui.horizontal(|ui| {
+        ui.set_width(width);
+        ui.label(
+            egui::RichText::new(format!("{} · {}", tr("Quick Node Switch"), group.name))
+                .font(ui_font(12.0))
+                .strong()
+                .color(theme.secondary_label),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if swift_button(
+                ui,
+                tr("All Nodes"),
+                SwiftButtonStyle::Subtle,
+                Some(SfIcon::ChevronRight),
+                74.0,
+                true,
+                theme,
+            ) {
+                host.active_view = ClashViewTab::Proxies;
+            }
+            let testing = host.testing_group.as_deref() == Some(group.name.as_str());
+            if swift_button(
+                ui,
+                if testing {
+                    tr("Testing...")
+                } else {
+                    tr("Test Latency")
+                },
+                SwiftButtonStyle::Bordered,
+                Some(SfIcon::Bolt),
+                76.0,
+                !testing,
+                theme,
+            ) {
+                host.test_group_delay(group.name.clone());
+            }
+        });
+    });
+    ui.add_space(6.0);
+
+    // Pick up to 8 representative nodes (always including the active node `group.now`)
+    let mut picked: Vec<String> = Vec::with_capacity(8);
+    if !group.now.is_empty() && group.all.iter().any(|n| n == &group.now) {
+        picked.push(group.now.clone());
+    }
+    for name in &group.all {
+        if picked.len() >= 8 {
+            break;
+        }
+        if !picked.iter().any(|p| p == name) {
+            picked.push(name.clone());
+        }
+    }
+
+    let selectable = group.group_type.is_selectable();
+
+    Frame::NONE
+        .fill(theme.card_bg)
+        .stroke(Stroke::new(1.0, theme.card_border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            let grid_w = (width - 24.0).max(200.0);
+            ui.set_width(grid_w);
+
+            let gap = 8.0;
+            let cols = if grid_w >= 680.0 {
+                4
+            } else if grid_w >= 460.0 {
+                3
+            } else {
+                2
+            };
+            let card_w = ((grid_w - gap * (cols - 1) as f32) / cols as f32)
+                .floor()
+                .max(112.0);
+
+            ui.spacing_mut().item_spacing.y = gap;
+            for chunk in picked.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for node_name in chunk {
+                        render_quick_node_chip(ui, card_w, host, group, node_name, selectable, theme);
+                    }
+                });
+            }
+        });
+}
+
+fn render_quick_node_chip(
+    ui: &mut Ui,
+    card_w: f32,
+    host: &mut ClashPanelHost,
+    group: &ProxyGroup,
+    node_name: &str,
+    selectable: bool,
+    theme: &XcodeTheme,
+) {
+    let is_selected = group.now == node_name;
+    let is_testing = host.testing_nodes.contains(node_name);
+    let delay_ms = host.proxies.nodes.get(node_name).and_then(|n| n.delay_ms);
+
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, 36.0), Sense::hover());
+
+    let pill_w = 48.0;
+    let pill_r = Rect::from_min_size(
+        Pos2::new(rect.max.x - pill_w - 7.0, rect.center().y - 9.5),
+        Vec2::new(pill_w, 19.0),
+    );
+    let pill_resp = ui
+        .interact(
+            pill_r,
+            ui.scope_id().with(("ov_qnode_lat", &group.name, node_name)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tr("Test Latency"));
+
+    let card_resp = ui.interact(
+        rect,
+        ui.scope_id().with(("ov_qnode_card", &group.name, node_name)),
+        if selectable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let card_resp = if selectable {
+        card_resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        card_resp
+    };
+
+    let p = ui.painter();
+    let fill = if is_selected {
+        theme.accent_soft
+    } else if selectable && card_resp.hovered() && !pill_resp.hovered() {
+        theme.hover_bg
+    } else if theme.is_dark {
+        Color32::from_rgb(0x1D, 0x1E, 0x23)
+    } else {
+        Color32::from_rgb(0xFA, 0xFA, 0xFC)
+    };
+    let stroke = if is_selected {
+        Stroke::new(1.4, theme.accent)
+    } else {
+        Stroke::new(1.0, theme.hairline)
+    };
+    p.rect(rect, CornerRadius::same(7), fill, stroke, StrokeKind::Inside);
+
+    let (lat_fg, lat_bg) = theme.latency_colors(delay_ms, false);
+    p.rect_filled(pill_r, CornerRadius::same(5), lat_bg);
+    if is_testing {
+        paint_swift_spinner(ui, p, pill_r.center(), 4.6, theme.accent);
+    } else {
+        let txt = match delay_ms {
+            Some(ms) => format!("{ms}ms"),
+            None => "—".to_owned(),
+        };
+        let lg = p.layout_no_wrap(txt, mono_font(10.0), lat_fg);
+        paint_galley_in_rect(p, pill_r, lg, lat_fg);
+    }
+
+    let text_left = if is_selected {
+        p.circle_filled(Pos2::new(rect.min.x + 11.0, rect.center().y), 3.1, theme.accent);
+        rect.min.x + 19.0
+    } else {
+        rect.min.x + 10.0
+    };
+    let clip = Rect::from_min_max(
+        Pos2::new(text_left, rect.min.y),
+        Pos2::new((pill_r.min.x - 5.0).max(text_left + 12.0), rect.max.y),
+    );
+    let tp = ui.painter_at(clip);
+    let fg = if is_selected {
+        theme.accent
+    } else {
+        theme.label
+    };
+    let ng = tp.layout_no_wrap(node_name.to_owned(), ui_font(12.0), fg);
+    paint_centered_galley(&tp, text_left, rect.center().y, ng, fg);
+
+    if pill_resp.clicked() {
+        host.test_node_delay(node_name.to_owned());
+    } else if selectable && card_resp.clicked() && !is_selected {
+        host.selected_group = Some(group.name.clone());
+        host.select_node(group.name.clone(), node_name.to_owned());
+    }
+}
+
 fn render_instruments_traffic_card(
     ui: &mut Ui,
     width: f32,
@@ -248,12 +569,11 @@ fn render_instruments_traffic_card(
         .fill(theme.card_bg)
         .stroke(Stroke::new(1.0, theme.card_border))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(16))
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             let inner_w = (width - 32.0).max(200.0);
             ui.set_width(inner_w);
 
-            // 5-column Xcode Instruments metric header
             let metrics: [(&str, String, Color32); 5] = [
                 (tr("Download"), down_rate, theme.accent),
                 (tr("Upload"), up_rate, theme.indigo),
@@ -262,7 +582,7 @@ fn render_instruments_traffic_card(
                 (tr("Active Sockets"), sockets, theme.label),
             ];
             let col_w = inner_w / metrics.len() as f32;
-            let (hdr_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 40.0), Sense::hover());
+            let (hdr_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 38.0), Sense::hover());
             for (idx, (lbl, val, col)) in metrics.iter().enumerate() {
                 let x = hdr_r.min.x + idx as f32 * col_w;
                 if idx > 0 {
@@ -280,18 +600,18 @@ fn render_instruments_traffic_card(
                 paint_centered_galley(
                     ui.painter(),
                     x,
-                    hdr_r.min.y + 9.0,
+                    hdr_r.min.y + 8.5,
                     lg,
                     theme.secondary_label,
                 );
                 let vg = ui
                     .painter()
                     .layout_no_wrap(val.clone(), mono_font(13.5), *col);
-                paint_centered_galley(ui.painter(), x, hdr_r.min.y + 28.5, vg, *col);
+                paint_centered_galley(ui.painter(), x, hdr_r.min.y + 27.5, vg, *col);
             }
 
             ui.add_space(10.0);
-            let (plot_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 120.0), Sense::hover());
+            let (plot_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 96.0), Sense::hover());
             paint_instruments_chart(ui.painter(), plot_r, host, theme);
         });
 }
@@ -320,7 +640,6 @@ fn paint_instruments_chart(
         return;
     }
 
-    // Horizontal reference hairlines
     for i in 1..4 {
         let y = pad.min.y + pad.height() * (i as f32 / 4.0);
         painter.line_segment(
@@ -362,7 +681,6 @@ fn paint_instruments_chart(
         up_pts.push(Pos2::new(x, uy));
     }
 
-    // Soft area fill under Download curve (built from convex vertical strips so epaint draws cleanly)
     let fill_col = alpha_tint(theme.accent, if theme.is_dark { 38 } else { 26 });
     for pair in down_pts.windows(2) {
         let p0 = pair[0];
@@ -384,7 +702,6 @@ fn paint_instruments_chart(
     painter.add(Shape::line(down_pts, Stroke::new(1.8, theme.accent)));
     painter.add(Shape::line(up_pts, Stroke::new(1.5, theme.indigo)));
 
-    // Top-right peak scale caption
     let scale_lbl = format!("max {}/s", format_bytes(max_bps));
     let sg = painter.layout_no_wrap(scale_lbl, mono_font(10.0), theme.tertiary_label);
     paint_centered_galley(
@@ -394,72 +711,4 @@ fn paint_instruments_chart(
         sg,
         theme.tertiary_label,
     );
-}
-
-fn render_gateway_card(
-    ui: &mut Ui,
-    width: f32,
-    host: &mut ClashPanelHost,
-    theme: &XcodeTheme,
-) {
-    swift_grouped_card(ui, width, theme, |ui, w| {
-        let port_sub = format!("127.0.0.1:{}", host.settings.mixed_port);
-        swift_form_row(
-            ui,
-            w,
-            tr("Mixed Port"),
-            Some(&port_sub),
-            true,
-            theme,
-            |ui| {
-                let dirty = host.port_draft.trim() != host.settings.mixed_port.to_string();
-                if dirty
-                    && swift_button(
-                        ui,
-                        tr("Save & Apply"),
-                        SwiftButtonStyle::Prominent,
-                        None,
-                        96.0,
-                        true,
-                        theme,
-                    )
-                {
-                    host.apply_quick_settings();
-                }
-                let out = swift_text_field(
-                    ui,
-                    "ov_mixed_port",
-                    &mut host.port_draft,
-                    "7897",
-                    84.0,
-                    false,
-                    theme,
-                );
-                if out.submitted {
-                    host.apply_quick_settings();
-                }
-            },
-        );
-
-        let allow_lan = host.settings.allow_lan;
-        swift_form_row(
-            ui,
-            w,
-            tr("Allow LAN Connections"),
-            Some(tr(
-                "Share local mixed proxy port with phones and other LAN devices",
-            )),
-            false,
-            theme,
-            |ui| {
-                if swift_toggle(ui, "ov_allow_lan", allow_lan, true, theme) {
-                    host.settings.allow_lan = !allow_lan;
-                    host.save_settings();
-                    if host.is_core_running() {
-                        host.apply_quick_settings();
-                    }
-                }
-            },
-        );
-    });
 }
