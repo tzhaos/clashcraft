@@ -14,6 +14,13 @@
     clippy::unreachable
 )]
 
+pub mod service;
+
+pub use service::{
+    TUN_SERVICE_NAME, TunServiceStatus, install_and_start_tun_service, query_tun_service_status,
+    run_windows_service_dispatcher, stop_and_uninstall_tun_service,
+};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};

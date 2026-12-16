@@ -72,6 +72,28 @@
 	Direct Rule	直连
 	Proxy Rule	代理
 	Invalid clash:// subscription link	无效的 clash:// 订阅导入链接
+	Check Exit IP	检测出口 IP
+	Probing...	检测中...
+	TUN Service Mode	TUN 服务模式（免 UAC）
+	Service running · Toggle TUN seamlessly without UAC prompts	后台服务运行中 · 可免管理员权限一键开关 TUN
+	Install background Windows Service to toggle TUN without UAC prompts	安装轻量 Windows 后台服务，支持普通权限一键免 UAC 切换 TUN
+	Install Service	安装服务
+	Uninstall Service	卸载服务
+	TUN Service installed and running	TUN 后台服务已安装并启动
+	TUN Service uninstalled	TUN 后台服务已卸载
+	GeoIP / GeoSite Databases	地理分流数据库 (GeoData)
+	Offline routing databases bundled for instant startup	内置离线地理数据库，支持经由代理一键更新至最新版
+	Update GeoData	更新地理库
+	Updating GeoData...	正在更新地理数据库...
+	Updated {0} GeoData database(s)	已更新 {0} 个地理数据库并热重载
+	Backup & Restore	配置备份与恢复
+	Export or restore settings, custom rules, overrides, and profiles (.zip)	一键导出或恢复全部设置、自定义规则、YAML 覆写与订阅配置（.zip）
+	Export Backup...	导出备份...
+	Restore Backup...	恢复备份...
+	Backup exported cleanly	配置备份已导出
+	Backup restored cleanly	配置备份已恢复并生效
+	Virtual NIC active	虚拟网卡运行中
+	Capture all TCP/UDP system traffic at L3	接管全系统 TCP/UDP 三层流量
 	Route Windows WinINet / browser traffic through local mixed port	将系统与浏览器流量接管至本地混合端口
 	TUN Virtual NIC	TUN 虚拟网卡
 	Capture all TCP/UDP system traffic at L3 (requires Administrator)	接管全系统 TCP/UDP 三层流量（需管理员权限）

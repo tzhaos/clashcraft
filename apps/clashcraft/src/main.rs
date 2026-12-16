@@ -25,6 +25,40 @@ fn main() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     let cli_args = raw_args.get(1..).unwrap_or(&[]);
 
+    // Windows Service Mode (`ClashCraftTunService`) CLI subcommands for zero-UAC TUN management:
+    if cli_args.iter().any(|a| a.to_str() == Some("--run-service")) {
+        return match clashcraft_tray::run_windows_service_dispatcher(|stop_flag| {
+            let _ = clashcraft_core::run_service_ipc_server(stop_flag);
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("ClashCraft TUN Service failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if cli_args.iter().any(|a| a.to_str() == Some("--install-service")) {
+        let Ok(exe) = std::env::current_exe() else {
+            return ExitCode::FAILURE;
+        };
+        return match clashcraft_tray::install_and_start_tun_service(&exe) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("Install ClashCraft TUN Service failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if cli_args.iter().any(|a| a.to_str() == Some("--uninstall-service")) {
+        return match clashcraft_tray::stop_and_uninstall_tun_service() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("Uninstall ClashCraft TUN Service failed: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     // Fallback uninstall support if `clashcraft.exe --uninstall` or `--uninstall-quiet` is invoked directly.
     if cli_args.iter().any(|a| a.to_str() == Some("--uninstall-quiet")) {
         return match run_quiet_uninstall_cli() {

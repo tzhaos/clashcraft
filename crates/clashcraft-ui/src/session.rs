@@ -19,15 +19,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clashcraft_core::{
     ClashApiClient, ClashCoreManager, ClashRuntimeState, ClashSettings, ConnectionsSnapshot,
-    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, CustomRule, LogEntry,
-    LogLevel, ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem,
+    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, CustomRule, ExitIpInfo,
+    LogEntry, LogLevel, ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem,
     SystemProxyController, TrafficSample, WsStreamConfig, clear_runtime_state,
+    client_probe_service, client_service_start_core, client_service_stop_core,
     default_clash_data_dir, default_windows_proxy_bypass, discover_existing_core,
     generate_minimal_fallback_yaml, import_local_core, import_local_yaml_profile,
     import_remote_profile, load_runtime_state, load_settings_from_dir, managed_core_path,
-    parse_clash_deep_link, probe_core_binary, save_runtime_state, save_settings_to_dir,
-    stream_ws_text_frames, synthesize_runtime_yaml, update_remote_profile,
+    parse_clash_deep_link, probe_core_binary, probe_exit_ip, save_runtime_state,
+    save_settings_to_dir, stream_ws_text_frames, synthesize_runtime_yaml, update_geodata_files,
+    update_remote_profile,
 };
+use clashcraft_tray::TunServiceStatus;
 use parking_lot::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +166,19 @@ impl InspectorSubTab {
 enum ClashEvent {
     CoreProbed(Option<CoreProbeResult>),
     CoreInstalled(Result<CoreProbeResult, String>),
-    CoreStarted(Result<CoreRunningInfo, String>),
+    CoreStarted {
+        via_service: bool,
+        result: Result<CoreRunningInfo, String>,
+    },
+    ServiceStatusRefreshed {
+        status: TunServiceStatus,
+        reachable: bool,
+        migrate_core: bool,
+        notice: Option<(String, bool)>,
+    },
+    ExitIpProbed(Result<ExitIpInfo, String>),
+    GeoDataUpdated(Result<usize, String>),
+    BackupRestored(Result<(ClashSettings, Vec<ProfileEntry>), String>),
     ModeChanged(Result<ProxyMode, String>),
     TunPatched {
         enabled: bool,
@@ -251,9 +266,13 @@ pub struct ClashPanelHost {
     pub failed_delay_nodes: std::collections::HashSet<String>,
     pub testing_group: Option<String>,
     pub is_elevated: bool,
+    pub tun_service_status: TunServiceStatus,
+    pub service_mode_active: bool,
     pub tun_needs_elevation_action: bool,
     pub quit_for_elevation: bool,
     pub live_tun_verified: Option<bool>,
+    pub exit_ip_info: Option<ExitIpInfo>,
+    pub exit_ip_probing: bool,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
     pub quick_sub_url: String,
     pub quick_sub_error: Option<String>,
@@ -322,9 +341,13 @@ impl ClashPanelHost {
             failed_delay_nodes: std::collections::HashSet::new(),
             testing_group: None,
             is_elevated: false,
+            tun_service_status: TunServiceStatus::NotInstalled,
+            service_mode_active: false,
             tun_needs_elevation_action: false,
             quit_for_elevation: false,
             live_tun_verified: None,
+            exit_ip_info: None,
+            exit_ip_probing: false,
             add_sub_dialog: None,
             quick_sub_url: String::new(),
             quick_sub_error: None,
@@ -376,6 +399,11 @@ impl ClashPanelHost {
         self.proxy_ctrl.is_active()
     }
 
+    #[must_use]
+    pub const fn can_use_tun(&self) -> bool {
+        self.is_elevated || self.service_mode_active || self.isolated
+    }
+
     pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
         *self.waker.lock() = Some(waker);
     }
@@ -390,6 +418,7 @@ impl ClashPanelHost {
             return;
         }
         self.is_elevated = SystemProxyController::is_process_elevated();
+        self.tun_service_status = clashcraft_tray::query_tun_service_status();
         self.settings = load_settings_from_dir(&self.data_dir);
         crate::i18n::set_language_code(&self.settings.language);
         self.settings.autostart = clashcraft_tray::is_autostart_enabled();
@@ -476,6 +505,7 @@ impl ClashPanelHost {
         }
         if !self.isolated
             && matches!(self.core_state, CoreState::Running { .. })
+            && !self.service_mode_active
             && self
                 .last_watchdog_check
                 .is_none_or(|t| t.elapsed().as_secs_f32() >= 2.5)
@@ -902,7 +932,7 @@ impl ClashPanelHost {
         }
     }
 
-    /// Starts the managed `mihomo` kernel off-thread using the active profile (or minimal fallback YAML).
+    /// Starts the managed `mihomo` kernel off-thread (via `ClashCraftTunService` when running, or locally).
     pub fn start_core(&mut self) {
         if self.isolated || matches!(self.core_state, CoreState::Starting | CoreState::Running { .. })
         {
@@ -920,8 +950,22 @@ impl ClashPanelHost {
         let waker = Arc::clone(&self.waker);
         self.core_state = CoreState::Starting;
         thread::spawn(move || {
-            let res = mgr.lock().start(&core_exe, &data_dir, &profile_yaml, &settings);
-            let _ = tx.send(ClashEvent::CoreStarted(res));
+            let (via_service, result) = if client_probe_service().is_some() {
+                (
+                    true,
+                    client_service_start_core(&core_exe, &data_dir, &profile_yaml, &settings),
+                )
+            } else {
+                (
+                    false,
+                    mgr.lock()
+                        .start(&core_exe, &data_dir, &profile_yaml, &settings),
+                )
+            };
+            let _ = tx.send(ClashEvent::CoreStarted {
+                via_service,
+                result,
+            });
             wake(&waker);
         });
     }
@@ -930,12 +974,198 @@ impl ClashPanelHost {
     /// preserving the user's `system_proxy_enabled` preference across the restart.
     fn teardown_core_for_restart(&mut self) {
         self.stop_all_ws_streams();
+        if self.service_mode_active {
+            let _ = client_service_stop_core();
+        }
         self.core_manager.lock().stop();
         self.core_state = CoreState::Stopped;
         self.live_tun_verified = None;
         self.active_controller.clear();
         self.active_secret.clear();
         self.auto_restart_attempts = 0;
+    }
+
+    /// Probes the current outbound exit IP, location, and latency through the local mixed proxy port.
+    pub fn probe_exit_ip_now(&mut self) {
+        if self.isolated || self.exit_ip_probing {
+            return;
+        }
+        self.exit_ip_probing = true;
+        let port = self.settings.mixed_port;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = probe_exit_ip(port);
+            let _ = tx.send(ClashEvent::ExitIpProbed(res));
+            wake(&waker);
+        });
+    }
+
+    /// Downloads latest official MetaCubeX `geoip.metadb` and `geosite.dat` via local proxy and hot-reloads.
+    pub fn update_geodata_now(&mut self) {
+        if self.isolated || self.busy_label.is_some() {
+            return;
+        }
+        self.busy_label = Some(crate::i18n::tr("Updating GeoData...").to_owned());
+        let data_dir = self.data_dir.clone();
+        let port = self.settings.mixed_port;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = update_geodata_files(&data_dir, port);
+            let _ = tx.send(ClashEvent::GeoDataUpdated(res));
+            wake(&waker);
+        });
+    }
+
+    /// Installs and starts `ClashCraftTunService` (elevating once via UAC if needed) for zero-UAC TUN mode.
+    pub fn install_tun_service_action(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.push_error("Unable to resolve current executable path");
+            return;
+        };
+        let elevated = self.is_elevated;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let op_res = if elevated {
+                clashcraft_tray::install_and_start_tun_service(&exe)
+            } else {
+                let exe_s = exe.to_string_lossy().into_owned();
+                craft_win_shell::native_shell_execute("runas", &exe_s, Some("--install-service"), None)
+            };
+            if let Err(err) = op_res {
+                let _ = tx.send(ClashEvent::Notice {
+                    text: err,
+                    is_error: true,
+                });
+                wake(&waker);
+                return;
+            }
+            let mut status = clashcraft_tray::query_tun_service_status();
+            let mut reachable = false;
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                status = clashcraft_tray::query_tun_service_status();
+                if status == TunServiceStatus::Running && client_probe_service().is_some() {
+                    reachable = true;
+                    break;
+                }
+            }
+            let notice = if reachable {
+                Some((
+                    crate::i18n::tr("TUN Service installed and running").to_owned(),
+                    false,
+                ))
+            } else {
+                None
+            };
+            let _ = tx.send(ClashEvent::ServiceStatusRefreshed {
+                status,
+                reachable,
+                migrate_core: reachable,
+                notice,
+            });
+            wake(&waker);
+        });
+    }
+
+    /// Stops and removes `ClashCraftTunService` (elevating once via UAC if needed).
+    pub fn uninstall_tun_service_action(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.push_error("Unable to resolve current executable path");
+            return;
+        };
+        let elevated = self.is_elevated;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let _ = client_service_stop_core();
+            let op_res = if elevated {
+                clashcraft_tray::stop_and_uninstall_tun_service()
+            } else {
+                let exe_s = exe.to_string_lossy().into_owned();
+                craft_win_shell::native_shell_execute("runas", &exe_s, Some("--uninstall-service"), None)
+            };
+            if let Err(err) = op_res {
+                let _ = tx.send(ClashEvent::Notice {
+                    text: err,
+                    is_error: true,
+                });
+                wake(&waker);
+                return;
+            }
+            let mut status = clashcraft_tray::query_tun_service_status();
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                status = clashcraft_tray::query_tun_service_status();
+                if status == TunServiceStatus::NotInstalled {
+                    break;
+                }
+            }
+            let notice = if status == TunServiceStatus::NotInstalled {
+                Some((crate::i18n::tr("TUN Service uninstalled").to_owned(), false))
+            } else {
+                None
+            };
+            let _ = tx.send(ClashEvent::ServiceStatusRefreshed {
+                status,
+                reachable: false,
+                migrate_core: true,
+                notice,
+            });
+            wake(&waker);
+        });
+    }
+
+    /// Exports settings, custom rules, overrides, and all profiles into a single `.zip` archive off-thread.
+    pub fn export_backup_zip(&mut self, dest_zip: PathBuf) {
+        if self.isolated {
+            return;
+        }
+        self.save_settings();
+        let data_dir = self.data_dir.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = write_backup_zip(&data_dir, &dest_zip);
+            match res {
+                Ok(()) => {
+                    let _ = tx.send(ClashEvent::Notice {
+                        text: crate::i18n::tr("Backup exported cleanly").to_owned(),
+                        is_error: false,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(ClashEvent::Notice {
+                        text: err,
+                        is_error: true,
+                    });
+                }
+            }
+            wake(&waker);
+        });
+    }
+
+    /// Restores settings, custom rules, overrides, and profiles from a `.zip` backup off-thread.
+    pub fn import_backup_zip(&mut self, src_zip: PathBuf) {
+        if self.isolated {
+            return;
+        }
+        let data_dir = self.data_dir.clone();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let res = restore_backup_zip(&data_dir, &src_zip);
+            let _ = tx.send(ClashEvent::BackupRestored(res));
+            wake(&waker);
+        });
     }
 
     /// Switches routing mode (`Rule` / `Global` / `Direct`) live without restarting `mihomo`.
@@ -1058,7 +1288,7 @@ impl ClashPanelHost {
 
     /// Toggles TUN virtual NIC mode live via `PATCH /configs`, prompting for UAC elevation if needed.
     pub fn toggle_tun(&mut self, enable: bool) {
-        if enable && !self.isolated && !self.is_elevated {
+        if enable && !self.can_use_tun() {
             self.tun_needs_elevation_action = true;
             self.push_error(crate::i18n::tr(
                 "TUN mode requires administrator privileges. Restart ClashCraft as Administrator to enable TUN.",
@@ -1283,6 +1513,9 @@ impl ClashPanelHost {
         self.stop_all_ws_streams();
         if !self.isolated {
             let _ = self.proxy_ctrl.disable_and_restore();
+            if self.service_mode_active {
+                let _ = client_service_stop_core();
+            }
         }
         self.core_manager.lock().stop();
         self.core_state = CoreState::Stopped;
@@ -1407,32 +1640,68 @@ impl ClashPanelHost {
                     Err(err) => self.push_error(err),
                 }
             }
-            ClashEvent::CoreStarted(res) => match res {
-                Ok(info) => {
-                    self.auto_restart_attempts = 0;
-                    self.active_controller = info.controller_addr.clone();
-                    self.active_secret = info.secret;
-                    self.core_state = CoreState::Running {
-                        version: info.version,
-                        controller_addr: info.controller_addr,
-                        pid: info.pid,
-                    };
-                    self.refresh_proxies();
-                    self.refresh_rules();
-                    self.refresh_configs_summary();
-                    if self.settings.system_proxy_enabled && !self.proxy_ctrl.is_active() {
-                        let _ = self.proxy_ctrl.enable(
-                            self.settings.mixed_port,
-                            &self.settings.system_proxy_bypass,
-                        );
+            ClashEvent::CoreStarted {
+                via_service,
+                result,
+            } => self.apply_core_started(via_service, result),
+            ClashEvent::ServiceStatusRefreshed {
+                status,
+                reachable,
+                migrate_core,
+                notice,
+            } => {
+                self.tun_service_status = status;
+                self.service_mode_active = reachable;
+                if let Some((msg, is_err)) = notice {
+                    if is_err {
+                        self.push_error(msg);
+                    } else {
+                        self.push_success(msg);
                     }
-                    self.sync_runtime_state();
                 }
-                Err(err) => {
-                    self.core_state = CoreState::Error(err.clone());
-                    self.clear_runtime_state_file();
-                    self.push_error(err);
+                if migrate_core {
+                    self.teardown_core_for_restart();
+                    self.start_core();
                 }
+            }
+            ClashEvent::ExitIpProbed(res) => {
+                self.exit_ip_probing = false;
+                match res {
+                    Ok(info) => self.exit_ip_info = Some(info),
+                    Err(err) => self.push_error(err),
+                }
+            }
+            ClashEvent::GeoDataUpdated(res) => {
+                self.busy_label = None;
+                match res {
+                    Ok(n) => {
+                        if self.is_core_running() {
+                            self.hot_reload_active_profile();
+                        }
+                        let ns = n.to_string();
+                        self.push_success(crate::i18n::tr_fmt(
+                            "Updated {0} GeoData database(s)",
+                            &[("0", &ns)],
+                        ));
+                    }
+                    Err(err) => self.push_error(err),
+                }
+            }
+            ClashEvent::BackupRestored(res) => match res {
+                Ok((restored_settings, restored_profiles)) => {
+                    self.settings = restored_settings;
+                    self.profiles = restored_profiles;
+                    self.port_draft = self.settings.mixed_port.to_string();
+                    self.latency_url_draft = self.settings.latency_test_url.clone();
+                    self.bypass_draft = self.settings.system_proxy_bypass.clone();
+                    self.yaml_override_draft = self.settings.yaml_override.clone();
+                    crate::i18n::set_language_code(&self.settings.language);
+                    if self.is_core_running() {
+                        self.hot_reload_active_profile();
+                    }
+                    self.push_success(crate::i18n::tr("Backup restored cleanly"));
+                }
+                Err(err) => self.push_error(err),
             },
             ClashEvent::ModeChanged(Err(err)) => self.push_error(err),
             ClashEvent::ModeChanged(Ok(_)) => {
@@ -1535,6 +1804,40 @@ impl ClashPanelHost {
                 } else {
                     self.push_info(text);
                 }
+            }
+        }
+    }
+
+    fn apply_core_started(&mut self, via_service: bool, result: Result<CoreRunningInfo, String>) {
+        self.service_mode_active = via_service;
+        if via_service {
+            self.tun_service_status = TunServiceStatus::Running;
+        }
+        match result {
+            Ok(info) => {
+                self.auto_restart_attempts = 0;
+                self.active_controller = info.controller_addr.clone();
+                self.active_secret = info.secret;
+                self.core_state = CoreState::Running {
+                    version: info.version,
+                    controller_addr: info.controller_addr,
+                    pid: info.pid,
+                };
+                self.refresh_proxies();
+                self.refresh_rules();
+                self.refresh_configs_summary();
+                if self.settings.system_proxy_enabled && !self.proxy_ctrl.is_active() {
+                    let _ = self.proxy_ctrl.enable(
+                        self.settings.mixed_port,
+                        &self.settings.system_proxy_bypass,
+                    );
+                }
+                self.sync_runtime_state();
+            }
+            Err(err) => {
+                self.core_state = CoreState::Error(err.clone());
+                self.clear_runtime_state_file();
+                self.push_error(err);
             }
         }
     }
@@ -1792,4 +2095,96 @@ fn wake(waker: &WakeCallback) {
     if let Some(f) = waker.lock().clone() {
         f();
     }
+}
+
+fn write_backup_zip(data_dir: &Path, dest_zip: &Path) -> Result<(), String> {
+    use std::io::Write as _;
+    let file = fs::File::create(dest_zip).map_err(|e| format!("Create backup zip: {e}"))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    for rel in ["settings.json", "profiles.json"] {
+        let p = data_dir.join(rel);
+        if p.is_file()
+            && let Ok(bytes) = fs::read(&p)
+        {
+            writer
+                .start_file(rel, opts)
+                .map_err(|e| format!("Zip {rel}: {e}"))?;
+            writer
+                .write_all(&bytes)
+                .map_err(|e| format!("Write zip {rel}: {e}"))?;
+        }
+    }
+
+    let profiles_dir = data_dir.join("profiles");
+    if let Ok(entries) = fs::read_dir(&profiles_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && let Ok(bytes) = fs::read(&path)
+            {
+                let zip_name = format!("profiles/{name}");
+                writer
+                    .start_file(&zip_name, opts)
+                    .map_err(|e| format!("Zip {zip_name}: {e}"))?;
+                writer
+                    .write_all(&bytes)
+                    .map_err(|e| format!("Write zip {zip_name}: {e}"))?;
+            }
+        }
+    }
+
+    writer
+        .finish()
+        .map_err(|e| format!("Finalize backup zip: {e}"))?;
+    Ok(())
+}
+
+fn restore_backup_zip(
+    data_dir: &Path,
+    src_zip: &Path,
+) -> Result<(ClashSettings, Vec<ProfileEntry>), String> {
+    use std::io::Read as _;
+    let file = fs::File::open(src_zip).map_err(|e| format!("Open backup zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Read backup zip: {e}"))?;
+    fs::create_dir_all(data_dir.join("profiles"))
+        .map_err(|e| format!("Create data dir: {e}"))?;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| format!("Read zip entry: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("Invalid zip entry name: {e}"))?
+            .replace('\\', "/");
+        if name.contains("..") || name.starts_with('/') {
+            continue;
+        }
+        let target = if name == "settings.json" || name == "profiles.json" {
+            data_dir.join(&name)
+        } else if let Some(leaf) = name.strip_prefix("profiles/")
+            && !leaf.is_empty()
+            && !leaf.contains('/')
+        {
+            data_dir.join("profiles").join(leaf)
+        } else {
+            continue;
+        };
+        let mut buf = Vec::new();
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Extract {name}: {e}"))?;
+        clashcraft_core::write_atomic_bytes(&target, &buf)
+            .map_err(|e| format!("Save {name}: {e}"))?;
+    }
+
+    let settings = load_settings_from_dir(data_dir);
+    let profiles = ProfileStore::new(data_dir.to_path_buf())
+        .list()
+        .unwrap_or_default();
+    Ok((settings, profiles))
 }

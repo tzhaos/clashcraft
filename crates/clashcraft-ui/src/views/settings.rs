@@ -1,6 +1,7 @@
 //! macOS Sonoma / SwiftUI `Form(.grouped)` Preferences view (`Settings`).
 
 use clashcraft_core::is_portable_mode;
+use clashcraft_tray::TunServiceStatus;
 use egui::{CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 
 use crate::fonts::{mono_font, paint_centered_galley, paint_galley_in_rect, ui_font};
@@ -405,6 +406,105 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                         )
                     {
                         host.reset_to_bundled_core();
+                    }
+                },
+            );
+
+            let svc_running =
+                host.service_mode_active || host.tun_service_status == TunServiceStatus::Running;
+            let svc_installed = svc_running || host.tun_service_status == TunServiceStatus::Stopped;
+            let svc_sub = if svc_running {
+                tr("Service running · Toggle TUN seamlessly without UAC prompts")
+            } else {
+                tr("Install background Windows Service to toggle TUN without UAC prompts")
+            };
+            swift_form_row(
+                ui,
+                w,
+                tr("TUN Service Mode"),
+                Some(svc_sub),
+                true,
+                theme,
+                |ui| {
+                    if svc_installed {
+                        if swift_button(
+                            ui,
+                            tr("Uninstall Service"),
+                            SwiftButtonStyle::Bordered,
+                            None,
+                            96.0,
+                            true,
+                            theme,
+                        ) {
+                            host.uninstall_tun_service_action();
+                        }
+                    } else if swift_button(
+                        ui,
+                        tr("Install Service"),
+                        SwiftButtonStyle::Prominent,
+                        Some(SfIcon::Shield),
+                        102.0,
+                        true,
+                        theme,
+                    ) {
+                        host.install_tun_service_action();
+                    }
+                },
+            );
+
+            swift_form_row(
+                ui,
+                w,
+                tr("GeoIP / GeoSite Databases"),
+                Some(tr("Offline routing databases bundled for instant startup")),
+                true,
+                theme,
+                |ui| {
+                    if swift_button(
+                        ui,
+                        tr("Update GeoData"),
+                        SwiftButtonStyle::Bordered,
+                        Some(SfIcon::Refresh),
+                        116.0,
+                        host.busy_label.is_none(),
+                        theme,
+                    ) {
+                        host.update_geodata_now();
+                    }
+                },
+            );
+
+            swift_form_row(
+                ui,
+                w,
+                tr("Backup & Restore"),
+                Some(tr(
+                    "Export or restore settings, custom rules, overrides, and profiles (.zip)",
+                )),
+                true,
+                theme,
+                |ui| {
+                    if swift_button(
+                        ui,
+                        tr("Restore Backup..."),
+                        SwiftButtonStyle::Bordered,
+                        None,
+                        98.0,
+                        true,
+                        theme,
+                    ) {
+                        trigger_async_file_pick(ui.ctx(), FilePickTarget::ImportBackup);
+                    }
+                    if swift_button(
+                        ui,
+                        tr("Export Backup..."),
+                        SwiftButtonStyle::Bordered,
+                        Some(SfIcon::DocBadge),
+                        108.0,
+                        true,
+                        theme,
+                    ) {
+                        trigger_async_file_pick(ui.ctx(), FilePickTarget::ExportBackup);
                     }
                 },
             );

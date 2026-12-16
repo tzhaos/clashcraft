@@ -37,6 +37,8 @@ const PICKER_STATE_KEY: &str = "clashcraft_async_file_picker";
 pub enum FilePickTarget {
     CoreExe,
     LocalYaml,
+    ExportBackup,
+    ImportBackup,
 }
 
 type PickedFileResult = Option<(FilePickTarget, Option<PathBuf>)>;
@@ -67,6 +69,13 @@ pub fn trigger_async_file_pick(ctx: &Context, target: FilePickTarget) {
             FilePickTarget::LocalYaml => rfd::FileDialog::new()
                 .add_filter("Clash YAML Profile", &["yaml", "yml"])
                 .pick_file(),
+            FilePickTarget::ExportBackup => rfd::FileDialog::new()
+                .add_filter("ClashCraft Backup", &["zip"])
+                .set_file_name("ClashCraft-Backup.zip")
+                .save_file(),
+            FilePickTarget::ImportBackup => rfd::FileDialog::new()
+                .add_filter("ClashCraft Backup", &["zip"])
+                .pick_file(),
         };
         *slot.pending.lock() = Some((target, picked));
         *slot.busy.lock() = false;
@@ -84,6 +93,8 @@ fn poll_async_file_pick(ctx: &Context, host: &mut ClashPanelHost) {
         match target {
             FilePickTarget::CoreExe => host.import_core_binary(path),
             FilePickTarget::LocalYaml => host.import_local_profile(path),
+            FilePickTarget::ExportBackup => host.export_backup_zip(path),
+            FilePickTarget::ImportBackup => host.import_backup_zip(path),
         }
     }
 }
@@ -925,7 +936,7 @@ fn render_lcd_quick_popover(
                     ui.add_space(6.0);
 
                     let tun_on = host.live_tun_verified.unwrap_or(host.settings.tun_enabled);
-                    let can_tun = host.is_elevated || host.is_isolated();
+                    let can_tun = host.can_use_tun();
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(tr("TUN Virtual NIC"))

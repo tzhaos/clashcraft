@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::api_client::ClashApiClient;
@@ -22,7 +23,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static SECRET_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Metadata returned once a spawned `mihomo` instance responds on `GET /version`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreRunningInfo {
     pub version: String,
     pub controller_addr: String,

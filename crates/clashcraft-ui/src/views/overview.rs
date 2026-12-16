@@ -61,9 +61,48 @@ pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
             render_quick_node_switch_section(ui, width, host, &primary, theme);
         }
 
-        // 3. Compact Xcode Instruments Throughput Card
+        // 3. Compact Xcode Instruments Throughput Card + inline Exit IP Probe
         ui.add_space(16.0);
-        swift_section_header(ui, tr("Traffic & Throughput"), theme);
+        ui.horizontal(|ui| {
+            ui.set_width(width);
+            ui.label(
+                egui::RichText::new(tr("Traffic & Throughput"))
+                    .font(ui_font(12.0))
+                    .strong()
+                    .color(theme.secondary_label),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let probing = host.exit_ip_probing;
+                if swift_button(
+                    ui,
+                    if probing {
+                        tr("Probing...")
+                    } else {
+                        tr("Check Exit IP")
+                    },
+                    SwiftButtonStyle::Bordered,
+                    Some(SfIcon::Network),
+                    92.0,
+                    !probing,
+                    theme,
+                ) {
+                    host.probe_exit_ip_now();
+                }
+                if let Some(ref info) = host.exit_ip_info {
+                    let badge_txt = info.compact_label();
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(badge_txt, mono_font(10.5), theme.green);
+                    let bw = g.size().x + 14.0;
+                    let (br, _) = ui.allocate_exact_size(Vec2::new(bw, 22.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(br, CornerRadius::same(6), alpha_tint(theme.green, 24));
+                    paint_galley_in_rect(ui.painter(), br, g, theme.green);
+                }
+            });
+        });
+        ui.add_space(6.0);
         render_instruments_traffic_card(ui, width, host, theme);
     });
 }
@@ -189,12 +228,12 @@ fn render_proxy_takeover_card(
         let tun_on = host
             .live_tun_verified
             .unwrap_or(host.settings.tun_enabled);
-        let can_tun = host.is_elevated || host.is_isolated();
+        let can_tun = host.can_use_tun();
         let tun_sub = if can_tun {
             if tun_on && host.is_core_running() {
-                tr("Virtual NIC active (Administrator)")
+                tr("Virtual NIC active")
             } else {
-                tr("Capture all TCP/UDP system traffic at L3 (requires Administrator)")
+                tr("Capture all TCP/UDP system traffic at L3")
             }
         } else {
             tr("Requires Administrator privileges")

@@ -178,7 +178,7 @@ impl ClashCraftEframeApp {
                         .host
                         .live_tun_verified
                         .unwrap_or(self.host.settings.tun_enabled);
-                    if !cur && !self.host.is_elevated && !self.isolated {
+                    if !cur && !self.host.can_use_tun() {
                         let _ = show_and_focus_main_window();
                         self.window_hidden = false;
                     }

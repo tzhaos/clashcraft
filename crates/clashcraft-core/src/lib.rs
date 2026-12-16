@@ -20,9 +20,11 @@
 pub mod api_client;
 pub mod core_installer;
 pub mod core_manager;
+pub mod diagnostics;
 pub mod model;
 pub mod profiles;
 pub mod runtime_state;
+pub mod service_ipc;
 pub mod subscriptions;
 pub mod system_proxy;
 pub mod ws_stream;
@@ -35,6 +37,7 @@ pub use core_installer::{
     is_bundled_core_path, managed_core_path, parse_mihomo_version_output, probe_core_binary,
 };
 pub use core_manager::{ClashCoreManager, CoreRunningInfo};
+pub use diagnostics::{ExitIpInfo, parse_exit_ip_json, probe_exit_ip, update_geodata_files};
 pub use model::{
     ActiveConnection, ClashSettings, ConnectionsSnapshot, CoreState, CustomRule, LogEntry,
     LogLevel, ProfileEntry, ProxiesSnapshot, ProxyGroup, ProxyGroupType, ProxyMode, ProxyNode,
@@ -49,6 +52,10 @@ pub use runtime_state::{
     ClashRuntimeState, clear_runtime_state, load_runtime_state, load_settings_from_dir,
     mode_from_tray_u8, mode_to_tray_u8, runtime_state_path, save_runtime_state,
     save_settings_to_dir,
+};
+pub use service_ipc::{
+    SERVICE_IPC_ADDR, ServiceHealth, client_probe_service, client_service_start_core,
+    client_service_stop_core, run_service_ipc_server, service_token_path,
 };
 pub use subscriptions::{
     FetchedSubscription, extract_profile_name, fetch_subscription_url, import_local_yaml_profile,
