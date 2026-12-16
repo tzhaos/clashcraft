@@ -19,12 +19,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clashcraft_core::{
     ClashApiClient, ClashCoreManager, ClashRuntimeState, ClashSettings, ConnectionsSnapshot,
-    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, LogEntry, LogLevel,
-    ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem, SystemProxyController,
-    TrafficSample, WsStreamConfig, clear_runtime_state, default_clash_data_dir,
-    discover_existing_core, generate_minimal_fallback_yaml, import_local_core,
-    import_local_yaml_profile, import_remote_profile, load_runtime_state, load_settings_from_dir,
-    managed_core_path, probe_core_binary, save_runtime_state, save_settings_to_dir,
+    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, CustomRule, LogEntry,
+    LogLevel, ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem,
+    SystemProxyController, TrafficSample, WsStreamConfig, clear_runtime_state,
+    default_clash_data_dir, default_windows_proxy_bypass, discover_existing_core,
+    generate_minimal_fallback_yaml, import_local_core, import_local_yaml_profile,
+    import_remote_profile, load_runtime_state, load_settings_from_dir, managed_core_path,
+    parse_clash_deep_link, probe_core_binary, save_runtime_state, save_settings_to_dir,
     stream_ws_text_frames, synthesize_runtime_yaml, update_remote_profile,
 };
 use parking_lot::Mutex;
@@ -124,6 +125,19 @@ impl ClashViewTab {
     }
 }
 
+/// Sub-tabs inside [`ClashViewTab::Profiles`] (progressive disclosure: Subscriptions vs Custom Rules vs YAML Override).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProfilesSubTab {
+    #[default]
+    Subscriptions,
+    CustomRules,
+    YamlOverride,
+}
+
+impl ProfilesSubTab {
+    pub const ALL: [Self; 3] = [Self::Subscriptions, Self::CustomRules, Self::YamlOverride];
+}
+
 /// Unified diagnostics sub-tabs inside [`ClashViewTab::Inspector`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InspectorSubTab {
@@ -211,6 +225,7 @@ pub struct ClashPanelHost {
     initialized: bool,
     data_dir: PathBuf,
     pub active_view: ClashViewTab,
+    pub profiles_tab: ProfilesSubTab,
     pub inspector_tab: InspectorSubTab,
     pub settings: ClashSettings,
     pub core_probe: Option<CoreProbeResult>,
@@ -233,6 +248,7 @@ pub struct ClashPanelHost {
     pub log_paused: bool,
     pub traffic_history: VecDeque<TrafficSample>,
     pub testing_nodes: std::collections::HashSet<String>,
+    pub failed_delay_nodes: std::collections::HashSet<String>,
     pub testing_group: Option<String>,
     pub is_elevated: bool,
     pub tun_needs_elevation_action: bool,
@@ -245,10 +261,17 @@ pub struct ClashPanelHost {
     pub show_quick_settings: bool,
     pub port_draft: String,
     pub latency_url_draft: String,
+    pub bypass_draft: String,
+    pub yaml_override_draft: String,
+    pub rule_draft_type_idx: usize,
+    pub rule_draft_payload: String,
+    pub rule_draft_policy: String,
 
     pending_auto_start_with_tun: bool,
     last_watchdog_check: Option<web_time::Instant>,
     auto_restart_attempts: u8,
+    last_auto_update_check: Option<web_time::Instant>,
+    last_auto_update_attempt: HashMap<String, i64>,
     core_manager: Arc<Mutex<ClashCoreManager>>,
     proxy_ctrl: SystemProxyController,
     active_secret: String,
@@ -273,6 +296,7 @@ impl ClashPanelHost {
             initialized: false,
             data_dir: default_clash_data_dir(),
             active_view: ClashViewTab::Overview,
+            profiles_tab: ProfilesSubTab::Subscriptions,
             inspector_tab: InspectorSubTab::Connections,
             settings: ClashSettings::default(),
             core_probe: None,
@@ -295,6 +319,7 @@ impl ClashPanelHost {
             log_paused: false,
             traffic_history: VecDeque::with_capacity(TRAFFIC_HISTORY_CAP),
             testing_nodes: std::collections::HashSet::new(),
+            failed_delay_nodes: std::collections::HashSet::new(),
             testing_group: None,
             is_elevated: false,
             tun_needs_elevation_action: false,
@@ -307,9 +332,16 @@ impl ClashPanelHost {
             show_quick_settings: false,
             port_draft: ClashSettings::default().mixed_port.to_string(),
             latency_url_draft: ClashSettings::default().latency_test_url,
+            bypass_draft: default_windows_proxy_bypass(),
+            yaml_override_draft: String::new(),
+            rule_draft_type_idx: 0,
+            rule_draft_payload: String::new(),
+            rule_draft_policy: "DIRECT".to_owned(),
             pending_auto_start_with_tun: false,
             last_watchdog_check: None,
             auto_restart_attempts: 0,
+            last_auto_update_check: None,
+            last_auto_update_attempt: HashMap::new(),
             core_manager: Arc::new(Mutex::new(ClashCoreManager::new())),
             proxy_ctrl: SystemProxyController::new(),
             active_secret: String::new(),
@@ -361,12 +393,15 @@ impl ClashPanelHost {
         self.settings = load_settings_from_dir(&self.data_dir);
         crate::i18n::set_language_code(&self.settings.language);
         self.settings.autostart = clashcraft_tray::is_autostart_enabled();
+        self.settings.register_clash_scheme = clashcraft_tray::is_clash_scheme_registered();
         if self.pending_auto_start_with_tun && self.is_elevated {
             self.settings.tun_enabled = true;
             self.save_settings();
         }
         self.port_draft = self.settings.mixed_port.to_string();
         self.latency_url_draft = self.settings.latency_test_url.clone();
+        self.bypass_draft = self.settings.system_proxy_bypass.clone();
+        self.yaml_override_draft = self.settings.yaml_override.clone();
         let store = ProfileStore::new(self.data_dir.clone());
         self.profiles = store.list().unwrap_or_default();
         if self.settings.active_profile_id.is_none()
@@ -457,7 +492,140 @@ impl ClashPanelHost {
                 }
             }
         }
+        self.maybe_schedule_auto_subscription_update();
         self.sync_ws_streams(tab_visible);
+    }
+
+    fn maybe_schedule_auto_subscription_update(&mut self) {
+        if self.isolated || self.busy_label.is_some() {
+            return;
+        }
+        if self
+            .last_auto_update_check
+            .is_some_and(|t| t.elapsed().as_secs() < 60)
+        {
+            return;
+        }
+        self.last_auto_update_check = Some(web_time::Instant::now());
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if now_unix <= 0 {
+            return;
+        }
+        let due_id = self
+            .profiles
+            .iter()
+            .find(|p| {
+                p.url.as_deref().is_some_and(|u| !u.trim().is_empty())
+                    && p.update_interval_hours > 0
+                    && now_unix.saturating_sub(p.updated_at_unix)
+                        >= i64::from(p.update_interval_hours) * 3600
+                    && self
+                        .last_auto_update_attempt
+                        .get(&p.id)
+                        .is_none_or(|&last| now_unix.saturating_sub(last) >= 1800)
+            })
+            .map(|p| p.id.clone());
+
+        if let Some(id) = due_id {
+            self.last_auto_update_attempt.insert(id.clone(), now_unix);
+            self.update_profile(id);
+        }
+    }
+
+    /// Handles a `clash://install-config?url=...` or `mihomo://...` deep link from the OS shell.
+    pub fn handle_clash_deep_link(&mut self, raw: &str) {
+        let Some((name, url)) = parse_clash_deep_link(raw) else {
+            self.push_error(crate::i18n::tr("Invalid clash:// subscription link"));
+            return;
+        };
+        self.active_view = ClashViewTab::Profiles;
+        self.profiles_tab = ProfilesSubTab::Subscriptions;
+        self.import_remote_profile(name, url);
+        if !self.is_system_proxy_active() && !self.settings.tun_enabled {
+            self.toggle_system_proxy(true);
+        }
+    }
+
+    /// Adds (or updates) a user-defined custom routing rule at highest priority and hot-reloads `mihomo`.
+    pub fn add_custom_rule(&mut self, rule_type: String, payload: String, policy: String) {
+        let rt = rule_type.trim().to_ascii_uppercase();
+        let pay = payload.trim().to_owned();
+        let pol = policy.trim().to_owned();
+        if rt.is_empty() || pay.is_empty() || pol.is_empty() {
+            return;
+        }
+        self.settings.custom_rules.retain(|r| {
+            !(r.rule_type.eq_ignore_ascii_case(&rt) && r.payload.eq_ignore_ascii_case(&pay))
+        });
+        let rule = CustomRule {
+            rule_type: rt,
+            payload: pay,
+            policy: pol,
+            enabled: true,
+        };
+        let summary = rule.to_clash_rule_line();
+        self.settings.custom_rules.insert(0, rule);
+        self.save_settings();
+        if self.is_core_running() {
+            self.hot_reload_active_profile();
+        }
+        self.push_success(crate::i18n::tr_fmt("Rule added: {0}", &[("0", &summary)]));
+    }
+
+    pub fn toggle_custom_rule(&mut self, idx: usize) {
+        if let Some(rule) = self.settings.custom_rules.get_mut(idx) {
+            rule.enabled = !rule.enabled;
+            self.save_settings();
+            if self.is_core_running() {
+                self.hot_reload_active_profile();
+            }
+        }
+    }
+
+    pub fn delete_custom_rule(&mut self, idx: usize) {
+        if idx < self.settings.custom_rules.len() {
+            self.settings.custom_rules.remove(idx);
+            self.save_settings();
+            if self.is_core_running() {
+                self.hot_reload_active_profile();
+            }
+        }
+    }
+
+    /// Persists the global YAML override block and hot-reloads `mihomo`.
+    pub fn apply_yaml_override(&mut self) {
+        self.settings.yaml_override = self.yaml_override_draft.clone();
+        self.save_settings();
+        if self.is_core_running() {
+            self.hot_reload_active_profile();
+        }
+        self.push_success(crate::i18n::tr("YAML override applied"));
+    }
+
+    /// Saves the edited WinINet System Proxy bypass list and re-applies live if active.
+    pub fn apply_bypass_settings(&mut self) {
+        let cleaned = self.bypass_draft.trim();
+        self.settings.system_proxy_bypass = if cleaned.is_empty() {
+            default_windows_proxy_bypass()
+        } else {
+            cleaned.to_owned()
+        };
+        self.bypass_draft = self.settings.system_proxy_bypass.clone();
+        self.save_settings();
+        self.sync_runtime_state();
+        if !self.isolated && self.proxy_ctrl.is_active() {
+            let _ = self
+                .proxy_ctrl
+                .enable(self.settings.mixed_port, &self.settings.system_proxy_bypass);
+        }
+        self.push_success(crate::i18n::tr("System proxy bypass list updated"));
+    }
+
+    pub fn reset_bypass_settings(&mut self) {
+        self.bypass_draft = default_windows_proxy_bypass();
+        self.apply_bypass_settings();
     }
 
     pub fn take_notifications(&mut self) -> Vec<ToastNotice> {
@@ -787,15 +955,26 @@ impl ClashPanelHost {
         });
     }
 
-    /// Selects a proxy node inside a Selector group live.
+    /// Selects a proxy node inside a Selector group live, optionally closing stale sockets in that group.
     pub fn select_node(&mut self, group: String, node: String) {
         let Some(client) = self.api_client() else {
             return;
         };
+        let auto_close = self.settings.auto_close_old_connections;
         let tx = self.tx.clone();
         let waker = Arc::clone(&self.waker);
         thread::spawn(move || {
             let result = client.select_proxy(&group, &node);
+            if result.is_ok()
+                && auto_close
+                && let Ok(conns) = client.get_connections()
+            {
+                for c in conns.connections {
+                    if c.chains.iter().any(|ch| ch == &group) {
+                        let _ = client.close_connection(&c.id);
+                    }
+                }
+            }
             let _ = tx.send(ClashEvent::NodeSelected {
                 group,
                 node,
@@ -1311,23 +1490,20 @@ impl ClashPanelHost {
             ClashEvent::NodeDelayTested { node, result } => {
                 self.testing_nodes.remove(&node);
                 if let Some(item) = self.proxies.nodes.get_mut(&node) {
-                    item.delay_ms = result.ok();
+                    match result {
+                        Ok(ms) if ms > 0 => {
+                            item.delay_ms = Some(ms);
+                            self.failed_delay_nodes.remove(&node);
+                        }
+                        _ => {
+                            item.delay_ms = None;
+                            self.failed_delay_nodes.insert(node);
+                        }
+                    }
                 }
             }
             ClashEvent::GroupDelayTested { group, result } => {
-                if self.testing_group.as_deref() == Some(group.as_str()) {
-                    self.testing_group = None;
-                }
-                match result {
-                    Ok(map) => {
-                        for (name, ms) in map {
-                            if let Some(node) = self.proxies.nodes.get_mut(&name) {
-                                node.delay_ms = (ms > 0).then_some(ms);
-                            }
-                        }
-                    }
-                    Err(err) => self.push_error(err),
-                }
+                self.apply_group_delay_tested(&group, result);
             }
             ClashEvent::RulesLoaded(Ok(rules)) => self.rules = rules,
             ClashEvent::RulesLoaded(Err(err)) => self.push_error(err),
@@ -1359,6 +1535,43 @@ impl ClashPanelHost {
                 } else {
                     self.push_info(text);
                 }
+            }
+        }
+    }
+
+    fn apply_group_delay_tested(&mut self, group: &str, result: Result<HashMap<String, u32>, String>) {
+        if self.testing_group.as_deref() == Some(group) {
+            self.testing_group = None;
+        }
+        match result {
+            Ok(map) => {
+                let group_members: Vec<String> = self
+                    .proxies
+                    .groups
+                    .iter()
+                    .find(|g| g.name == group)
+                    .map(|g| g.all.clone())
+                    .unwrap_or_default();
+                for member in &group_members {
+                    let ms = map.get(member).copied().unwrap_or(0);
+                    self.record_node_delay(member, ms);
+                }
+                for (name, ms) in map {
+                    self.record_node_delay(&name, ms);
+                }
+            }
+            Err(err) => self.push_error(err),
+        }
+    }
+
+    fn record_node_delay(&mut self, name: &str, ms: u32) {
+        if let Some(node) = self.proxies.nodes.get_mut(name) {
+            if ms > 0 {
+                node.delay_ms = Some(ms);
+                self.failed_delay_nodes.remove(name);
+            } else {
+                node.delay_ms = None;
+                self.failed_delay_nodes.insert(name.to_owned());
             }
         }
     }

@@ -119,10 +119,10 @@ fn yaml_escape_double_quoted(raw: &str) -> String {
 
 /// Synthesizes a clean runtime YAML for `mihomo` without mutating the user's original profile.
 ///
-/// Strips conflicting top-level keys (`port`, `socks-port`, `mixed-port`, `allow-lan`,
-/// `bind-address`, `mode`, `log-level`, `external-controller`, `secret`, and the entire
-/// top-level `tun:` block) while preserving all `proxies`, `proxy-groups`, `rules`, `dns`,
-/// `sniffer`, `rule-providers`, and `proxy-providers` verbatim.
+/// - Strips conflicting runtime-controlled keys (`port`, `mixed-port`, `external-controller`, `secret`, `tun`, ...)
+/// - Applies optional global `settings.yaml_override` top-level blocks (stripping overridden keys from the base profile)
+/// - Prepends enabled `settings.custom_rules` at the very top of `rules:` so user rules always take precedence
+///   and survive subscription refreshes.
 #[must_use]
 pub fn synthesize_runtime_yaml(
     profile_yaml: &str,
@@ -131,9 +131,41 @@ pub fn synthesize_runtime_yaml(
     secret: &str,
 ) -> String {
     let profile_yaml = profile_yaml.strip_prefix('\u{FEFF}').unwrap_or(profile_yaml);
-    let mut filtered_lines = Vec::new();
+
+    // Collect top-level keys declared in `settings.yaml_override` (excluding runtime-controlled keys)
+    let mut override_lines: Vec<&str> = Vec::new();
+    let mut override_keys: Vec<String> = Vec::new();
+    let mut skip_ov_block = false;
+    for raw_line in settings.yaml_override.strip_prefix('\u{FEFF}').unwrap_or(&settings.yaml_override).lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        if let Some(key) = extract_top_level_key(line) {
+            if is_controlled_top_key(key) {
+                skip_ov_block = true;
+                continue;
+            }
+            skip_ov_block = false;
+            override_keys.push(key.to_ascii_lowercase());
+            override_lines.push(line);
+        } else if !skip_ov_block {
+            override_lines.push(line);
+        }
+    }
+
+    let enabled_custom_rules: Vec<String> = settings
+        .custom_rules
+        .iter()
+        .filter(|r| r.enabled && !r.payload.trim().is_empty() && !r.policy.trim().is_empty())
+        .map(crate::model::CustomRule::to_clash_rule_line)
+        .collect();
+
+    let mut filtered_lines: Vec<String> = Vec::new();
     let mut skipping_block = false;
     let mut saw_doc_sep = false;
+    let mut injected_custom_rules = false;
 
     for raw_line in profile_yaml.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -143,17 +175,43 @@ pub fn synthesize_runtime_yaml(
             continue;
         }
         if let Some(key) = extract_top_level_key(line) {
-            skipping_block = is_controlled_top_key(key);
+            let key_lower = key.to_ascii_lowercase();
+            skipping_block = is_controlled_top_key(key) || override_keys.contains(&key_lower);
             if skipping_block {
                 continue;
             }
-            filtered_lines.push(line);
+            if key_lower == "rules" && !enabled_custom_rules.is_empty() {
+                filtered_lines.push("rules:".to_owned());
+                for rule_line in &enabled_custom_rules {
+                    filtered_lines.push(format!("  - {}", yaml_escape_rule_item(rule_line)));
+                }
+                injected_custom_rules = true;
+                continue;
+            }
+            filtered_lines.push(line.to_owned());
         } else if skipping_block {
-            // Continuation of a skipped top-level block (indented line, blank line, or comment inside block).
             continue;
         } else {
-            filtered_lines.push(line);
+            filtered_lines.push(line.to_owned());
         }
+    }
+
+    // If user overrode `rules:` inside `yaml_override`, prepend custom rules right there; otherwise append a `rules:` block.
+    let mut final_override_lines: Vec<String> = Vec::with_capacity(override_lines.len() + enabled_custom_rules.len());
+    for line in override_lines {
+        if let Some(key) = extract_top_level_key(line)
+            && key.eq_ignore_ascii_case("rules")
+            && !enabled_custom_rules.is_empty()
+            && !injected_custom_rules
+        {
+            final_override_lines.push("rules:".to_owned());
+            for rule_line in &enabled_custom_rules {
+                final_override_lines.push(format!("  - {}", yaml_escape_rule_item(rule_line)));
+            }
+            injected_custom_rules = true;
+            continue;
+        }
+        final_override_lines.push(line.to_owned());
     }
 
     let bind_addr = if settings.allow_lan { "*" } else { "127.0.0.1" };
@@ -163,7 +221,7 @@ pub fn synthesize_runtime_yaml(
         _ => "mixed",
     };
 
-    let mut out = String::with_capacity(profile_yaml.len() + 512);
+    let mut out = String::with_capacity(profile_yaml.len() + settings.yaml_override.len() + 640);
     out.push_str("# Generated by ClashCraft Runtime Synthesizer (do not edit)\n");
     out.push_str(&format!("mixed-port: {}\n", settings.mixed_port));
     out.push_str(&format!("allow-lan: {}\n", settings.allow_lan));
@@ -188,10 +246,33 @@ pub fn synthesize_runtime_yaml(
     out.push('\n');
 
     for line in filtered_lines {
-        out.push_str(line);
+        out.push_str(&line);
         out.push('\n');
     }
+
+    if !final_override_lines.is_empty() {
+        out.push_str("\n# ClashCraft Global YAML Override\n");
+        for line in final_override_lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+
+    if !enabled_custom_rules.is_empty() && !injected_custom_rules {
+        out.push_str("\nrules:\n");
+        for rule_line in &enabled_custom_rules {
+            out.push_str(&format!("  - {}\n", yaml_escape_rule_item(rule_line)));
+        }
+    }
     out
+}
+
+fn yaml_escape_rule_item(rule: &str) -> String {
+    if rule.contains([':', '#', '"', '\'']) {
+        format!("\"{}\"", yaml_escape_double_quoted(rule))
+    } else {
+        rule.to_owned()
+    }
 }
 
 /// Lightweight approximate proxy node counter for Profile cards (counts list entries under `proxies:`).
@@ -488,6 +569,54 @@ rules:
         assert!(out.contains("JP-01"));
         assert!(out.contains("DOMAIN-SUFFIX,google.com,PROXY"));
         assert_eq!(count_yaml_proxies(raw), 2);
+    }
+
+    #[test]
+    fn synthesize_runtime_yaml_prepends_custom_rules_and_merges_yaml_override() {
+        let base = concat!(
+            "dns:\n",
+            "  enable: true\n",
+            "  nameserver:\n",
+            "    - 114.114.114.114\n",
+            "proxies: []\n",
+            "rules:\n",
+            "  - MATCH,PROXY\n",
+        );
+        let settings = ClashSettings {
+            custom_rules: vec![
+                crate::model::CustomRule {
+                    rule_type: "DOMAIN-SUFFIX".to_owned(),
+                    payload: "corp.internal".to_owned(),
+                    policy: "DIRECT".to_owned(),
+                    enabled: true,
+                },
+                crate::model::CustomRule {
+                    rule_type: "IP-CIDR".to_owned(),
+                    payload: "10.0.0.0/8".to_owned(),
+                    policy: "DIRECT".to_owned(),
+                    enabled: true,
+                },
+                crate::model::CustomRule {
+                    rule_type: "DOMAIN".to_owned(),
+                    payload: "disabled.example".to_owned(),
+                    policy: "REJECT".to_owned(),
+                    enabled: false,
+                },
+            ],
+            yaml_override: "dns:\n  enable: true\n  enhanced-mode: fake-ip\n  nameserver:\n    - 223.5.5.5\n".to_owned(),
+            ..ClashSettings::default()
+        };
+
+        let out = synthesize_runtime_yaml(base, &settings, "127.0.0.1:19999", "s");
+        assert!(!out.contains("114.114.114.114"));
+        assert!(out.contains("enhanced-mode: fake-ip"));
+        assert!(out.contains("223.5.5.5"));
+        let p_custom = out.find("DOMAIN-SUFFIX,corp.internal,DIRECT").unwrap_or(usize::MAX);
+        let p_cidr = out.find("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve").unwrap_or(usize::MAX);
+        let p_match = out.find("MATCH,PROXY").unwrap_or(0);
+        assert!(p_custom < p_match);
+        assert!(p_cidr < p_match);
+        assert!(!out.contains("disabled.example"));
     }
 
     #[test]

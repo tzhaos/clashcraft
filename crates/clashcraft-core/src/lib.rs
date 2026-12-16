@@ -36,9 +36,9 @@ pub use core_installer::{
 };
 pub use core_manager::{ClashCoreManager, CoreRunningInfo};
 pub use model::{
-    ActiveConnection, ClashSettings, ConnectionsSnapshot, CoreState, LogEntry, LogLevel,
-    ProfileEntry, ProxiesSnapshot, ProxyGroup, ProxyGroupType, ProxyMode, ProxyNode, RuleItem,
-    SubscriptionUserInfo, TrafficSample, default_windows_proxy_bypass,
+    ActiveConnection, ClashSettings, ConnectionsSnapshot, CoreState, CustomRule, LogEntry,
+    LogLevel, ProfileEntry, ProxiesSnapshot, ProxyGroup, ProxyGroupType, ProxyMode, ProxyNode,
+    RuleItem, SubscriptionUserInfo, TrafficSample, default_windows_proxy_bypass,
     parse_subscription_userinfo,
 };
 pub use profiles::{
@@ -52,7 +52,8 @@ pub use runtime_state::{
 };
 pub use subscriptions::{
     FetchedSubscription, extract_profile_name, fetch_subscription_url, import_local_yaml_profile,
-    import_remote_profile, update_remote_profile, validate_yaml_looks_like_clash,
+    import_remote_profile, parse_clash_deep_link, update_remote_profile,
+    validate_yaml_looks_like_clash,
 };
 pub use system_proxy::SystemProxyController;
 pub use ws_stream::{WsStreamConfig, stream_ws_text_frames};

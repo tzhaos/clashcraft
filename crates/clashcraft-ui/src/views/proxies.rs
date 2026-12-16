@@ -126,11 +126,30 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                         .copied()
                         .unwrap_or(ProxySortMode::Default);
                 }
+
+                let hide_bad = host.settings.hide_unavailable_nodes;
+                if swift_button(
+                    ui,
+                    tr("Hide Unavailable"),
+                    if hide_bad {
+                        SwiftButtonStyle::Prominent
+                    } else {
+                        SwiftButtonStyle::Bordered
+                    },
+                    None,
+                    86.0,
+                    true,
+                    theme,
+                ) {
+                    host.settings.hide_unavailable_nodes = !hide_bad;
+                    host.save_settings();
+                }
             });
         });
 
         ui.add_space(12.0);
         let query = host.node_search_query.trim().to_ascii_lowercase();
+        let hide_unavailable = host.settings.hide_unavailable_nodes;
         let mut rendered_any = false;
 
         for group in &visible_groups {
@@ -138,9 +157,13 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                 .all
                 .iter()
                 .filter(|n| {
-                    query.is_empty()
+                    let matches_query = query.is_empty()
                         || n.to_ascii_lowercase().contains(&query)
-                        || group.name.to_ascii_lowercase().contains(&query)
+                        || group.name.to_ascii_lowercase().contains(&query);
+                    let keep_avail = !hide_unavailable
+                        || **n == group.now
+                        || !host.failed_delay_nodes.contains(*n);
+                    matches_query && keep_avail
                 })
                 .cloned()
                 .collect();

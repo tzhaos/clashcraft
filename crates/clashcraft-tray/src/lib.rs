@@ -181,6 +181,32 @@ pub fn set_autostart_enabled(exe_path: &Path, enabled: bool, silent_minimized: b
     }
 }
 
+/// Checks whether `HKCU\Software\Classes\clash\shell\open\command` points to ClashCraft.
+#[must_use]
+pub fn is_clash_scheme_registered() -> bool {
+    #[cfg(windows)]
+    {
+        win32::query_clash_scheme_registered()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Registers or unregisters `clash://` and `mihomo://` URL handlers under `HKCU\Software\Classes` (no UAC).
+pub fn set_clash_scheme_registered(exe_path: &Path, enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::write_clash_scheme_registry(exe_path, enabled)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (exe_path, enabled);
+        Ok(())
+    }
+}
+
 /// RAII handle to the live background Win32 system tray icon & popup menu thread.
 pub struct ClashTrayHost {
     shared: Arc<Mutex<TrayVisualState>>,
@@ -506,6 +532,17 @@ mod win32 {
             sam_desired: u32,
             phk_result: *mut Hkey,
         ) -> i32;
+        fn RegCreateKeyExW(
+            h_key: Hkey,
+            lp_sub_key: *const u16,
+            reserved: u32,
+            lp_class: *const u16,
+            dw_options: u32,
+            sam_desired: u32,
+            lp_security_attributes: *const c_void,
+            phk_result: *mut Hkey,
+            lpdw_disposition: *mut u32,
+        ) -> i32;
         fn RegQueryValueExW(
             h_key: Hkey,
             lp_value_name: *const u16,
@@ -523,6 +560,7 @@ mod win32 {
             cb_data: u32,
         ) -> i32;
         fn RegDeleteValueW(h_key: Hkey, lp_value_name: *const u16) -> i32;
+        fn RegDeleteTreeW(h_key: Hkey, lp_sub_key: *const u16) -> i32;
         fn RegCloseKey(h_key: Hkey) -> i32;
     }
 
@@ -759,6 +797,136 @@ mod win32 {
             unsafe {
                 let _ = RegDeleteValueW(hkey, val.as_ptr());
             }
+        }
+        Ok(())
+    }
+
+    const CLASH_SCHEMES: &[&str] = &["clash", "mihomo"];
+
+    pub(super) fn query_clash_scheme_registered() -> bool {
+        let sub = to_wide("Software\\Classes\\clash\\shell\\open\\command");
+        let mut hkey: Hkey = 0;
+        let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) };
+        if rc != 0 || hkey == 0 {
+            return false;
+        }
+        let _guard = RegKeyGuard(hkey);
+        let mut kind = 0u32;
+        let mut len = 0u32;
+        let q = unsafe {
+            RegQueryValueExW(
+                hkey,
+                ptr::null(),
+                ptr::null(),
+                &mut kind,
+                ptr::null_mut(),
+                &mut len,
+            )
+        };
+        if q != 0 || len < 4 {
+            return false;
+        }
+        let mut buf = vec![0u8; len as usize];
+        let q2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                ptr::null(),
+                ptr::null(),
+                &mut kind,
+                buf.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if q2 != 0 {
+            return false;
+        }
+        let u16s: Vec<u16> = buf
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .take_while(|&v| v != 0)
+            .collect();
+        let val = String::from_utf16_lossy(&u16s);
+        val.to_ascii_lowercase().contains("clashcraft")
+    }
+
+    pub(super) fn write_clash_scheme_registry(
+        exe_path: &Path,
+        enabled: bool,
+    ) -> Result<(), String> {
+        for &scheme in CLASH_SCHEMES {
+            let root_sub = format!("Software\\Classes\\{scheme}");
+            if !enabled {
+                let wide = to_wide(&root_sub);
+                unsafe {
+                    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, wide.as_ptr());
+                }
+                continue;
+            }
+            let set_sz = |hkey: Hkey, name: Option<&str>, data: &str| -> Result<(), String> {
+                let w_name = name.map(to_wide);
+                let name_ptr = w_name.as_ref().map_or(ptr::null(), Vec::as_ptr);
+                let wide = to_wide(data);
+                let byte_len = u32::try_from(wide.len() * 2).unwrap_or(0);
+                let rc = unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        name_ptr,
+                        0,
+                        REG_SZ,
+                        wide.as_ptr().cast::<u8>(),
+                        byte_len,
+                    )
+                };
+                if rc != 0 {
+                    return Err(format!("RegSetValueExW({scheme}) failed with code {rc}"));
+                }
+                Ok(())
+            };
+
+            let mut root_key: Hkey = 0;
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    to_wide(&root_sub).as_ptr(),
+                    0,
+                    ptr::null(),
+                    0,
+                    KEY_SET_VALUE,
+                    ptr::null(),
+                    &mut root_key,
+                    ptr::null_mut(),
+                )
+            };
+            if rc != 0 || root_key == 0 {
+                return Err(format!("Failed to create HKCU\\{root_sub} (code {rc})"));
+            }
+            let _root_guard = RegKeyGuard(root_key);
+            set_sz(root_key, None, "URL:ClashCraft Subscription Protocol")?;
+            set_sz(root_key, Some("URL Protocol"), "")?;
+
+            let cmd_sub = format!("{root_sub}\\shell\\open\\command");
+            let mut cmd_key: Hkey = 0;
+            let rc2 = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    to_wide(&cmd_sub).as_ptr(),
+                    0,
+                    ptr::null(),
+                    0,
+                    KEY_SET_VALUE,
+                    ptr::null(),
+                    &mut cmd_key,
+                    ptr::null_mut(),
+                )
+            };
+            if rc2 != 0 || cmd_key == 0 {
+                return Err(format!("Failed to create HKCU\\{cmd_sub} (code {rc2})"));
+            }
+            let _cmd_guard = RegKeyGuard(cmd_key);
+            let cmd_line = format!("\"{}\" \"%1\"", exe_path.display());
+            set_sz(cmd_key, None, &cmd_line)?;
         }
         Ok(())
     }

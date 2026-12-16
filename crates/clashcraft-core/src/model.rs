@@ -66,6 +66,31 @@ fn default_system_str() -> String {
     "system".to_owned()
 }
 
+/// One user-authored custom routing rule prepended ahead of subscription rules during synthesis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomRule {
+    pub rule_type: String,
+    pub payload: String,
+    pub policy: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl CustomRule {
+    /// Formats the rule as a Clash/Mihomo `rules:` list item (appending `,no-resolve` for CIDR rules).
+    #[must_use]
+    pub fn to_clash_rule_line(&self) -> String {
+        let rt = self.rule_type.trim().to_ascii_uppercase();
+        let payload = self.payload.trim();
+        let policy = self.policy.trim();
+        if (rt == "IP-CIDR" || rt == "IP-CIDR6") && !policy.to_ascii_lowercase().contains("no-resolve") {
+            format!("{rt},{payload},{policy},no-resolve")
+        } else {
+            format!("{rt},{payload},{policy}")
+        }
+    }
+}
+
 /// Persisted user configuration for standalone **ClashCraft**.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -97,6 +122,21 @@ pub struct ClashSettings {
     #[serde(default = "default_system_str")]
     pub appearance_mode: String,
     pub sidebar_collapsed: bool,
+    /// User-defined routing rules prepended at highest priority (survives subscription updates).
+    #[serde(default)]
+    pub custom_rules: Vec<CustomRule>,
+    /// Optional global YAML top-level blocks merged into runtime.yaml (e.g. `dns:`, `sniffer:`, `hosts:`).
+    #[serde(default)]
+    pub yaml_override: String,
+    /// Close active sockets routed through a group when switching to another node.
+    #[serde(default = "default_true")]
+    pub auto_close_old_connections: bool,
+    /// Hide proxy nodes whose latency probe failed/timed out in the Proxies view.
+    #[serde(default)]
+    pub hide_unavailable_nodes: bool,
+    /// Mirrors HKCU `clash://` & `mihomo://` URL protocol handler registration.
+    #[serde(default)]
+    pub register_clash_scheme: bool,
 }
 
 impl Default for ClashSettings {
@@ -120,6 +160,11 @@ impl Default for ClashSettings {
             language: default_system_str(),
             appearance_mode: default_system_str(),
             sidebar_collapsed: false,
+            custom_rules: Vec::new(),
+            yaml_override: String::new(),
+            auto_close_old_connections: true,
+            hide_unavailable_nodes: false,
+            register_clash_scheme: false,
         }
     }
 }

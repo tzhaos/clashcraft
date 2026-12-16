@@ -46,6 +46,32 @@
 	Switch Profile	切换订阅配置
 	Update Active Profile	更新当前订阅
 	Manage	管理
+	Subscriptions	订阅列表
+	Custom Rules	自定义规则
+	YAML Override	YAML 覆写
+	Add Rule	添加规则
+	Rule Type	规则类型
+	Match Target	匹配内容（如 openai.com / 10.0.0.0/8）
+	Target Policy	目标策略
+	No custom rules yet	暂无自定义规则
+	Custom rules always take priority over subscription rules and survive updates	自定义规则始终优先于订阅规则，且订阅更新时不会被覆盖
+	Rule added: {0}	已添加分流规则：{0}
+	Global YAML Override	全局 YAML 覆写
+	Top-level keys declared here (e.g. dns, sniffer, hosts) merge into runtime config and survive updates	在此填写的顶层配置段（如 dns、sniffer、hosts）会自动合并至运行时配置，订阅更新时保留
+	Apply & Reload	保存并热重载
+	YAML override applied	已应用 YAML 覆写并热重载
+	Hide Unavailable	隐藏超时
+	Auto-close Old Connections on Switch	切换节点时自动断开旧连接
+	Close existing sockets in the group immediately when selecting a new node	切换代理节点后立即断开该分组旧长连接，防止浏览器卡在旧线路
+	Register clash:// Protocol	注册 clash:// 订阅协议
+	Allow websites to open ClashCraft directly via clash:// and mihomo:// one-click import links	允许浏览器网页通过 clash:// 与 mihomo:// 链接一键唤起 ClashCraft 导入订阅
+	System Proxy Bypass List	系统代理绕过名单
+	Semicolon-separated domains and subnets that bypass system proxy directly	以分号分隔不走系统代理的域名与网段（如公司内网与本地地址）
+	Restore Default	恢复默认
+	System proxy bypass list updated	已更新系统代理绕过名单
+	Direct Rule	直连
+	Proxy Rule	代理
+	Invalid clash:// subscription link	无效的 clash:// 订阅导入链接
 	Route Windows WinINet / browser traffic through local mixed port	将系统与浏览器流量接管至本地混合端口
 	TUN Virtual NIC	TUN 虚拟网卡
 	Capture all TCP/UDP system traffic at L3 (requires Administrator)	接管全系统 TCP/UDP 三层流量（需管理员权限）

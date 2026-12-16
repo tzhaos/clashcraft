@@ -157,7 +157,7 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                 Some(tr(
                     "Do not pop up main window during automatic sign-in startup",
                 )),
-                false,
+                true,
                 theme,
                 |ui| {
                     if swift_toggle(ui, "set_silent_start", silent, true, theme) {
@@ -168,6 +168,34 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                             && let Ok(exe) = std::env::current_exe()
                         {
                             let _ = clashcraft_tray::set_autostart_enabled(&exe, true, next);
+                        }
+                    }
+                },
+            );
+
+            let reg_scheme = host.settings.register_clash_scheme;
+            swift_form_row(
+                ui,
+                w,
+                tr("Register clash:// Protocol"),
+                Some(tr(
+                    "Allow websites to open ClashCraft directly via clash:// and mihomo:// one-click import links",
+                )),
+                false,
+                theme,
+                |ui| {
+                    if swift_toggle(ui, "set_clash_scheme", reg_scheme, true, theme) {
+                        let next = !reg_scheme;
+                        if host.is_isolated() {
+                            host.settings.register_clash_scheme = next;
+                        } else if let Ok(exe) = std::env::current_exe() {
+                            match clashcraft_tray::set_clash_scheme_registered(&exe, next) {
+                                Ok(()) => {
+                                    host.settings.register_clash_scheme = next;
+                                    host.save_settings();
+                                }
+                                Err(err) => host.push_error(err),
+                            }
                         }
                     }
                 },
@@ -226,6 +254,75 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                         if host.is_core_running() {
                             host.apply_quick_settings();
                         }
+                    }
+                },
+            );
+
+            let auto_close = host.settings.auto_close_old_connections;
+            swift_form_row(
+                ui,
+                w,
+                tr("Auto-close Old Connections on Switch"),
+                Some(tr(
+                    "Close existing sockets in the group immediately when selecting a new node",
+                )),
+                true,
+                theme,
+                |ui| {
+                    if swift_toggle(ui, "set_auto_close_conn", auto_close, true, theme) {
+                        host.settings.auto_close_old_connections = !auto_close;
+                        host.save_settings();
+                    }
+                },
+            );
+
+            swift_form_row(
+                ui,
+                w,
+                tr("System Proxy Bypass List"),
+                Some(tr(
+                    "Semicolon-separated domains and subnets that bypass system proxy directly",
+                )),
+                true,
+                theme,
+                |ui| {
+                    let dirty = host.bypass_draft.trim() != host.settings.system_proxy_bypass.trim();
+                    if dirty
+                        && swift_button(
+                            ui,
+                            tr("Save & Apply"),
+                            SwiftButtonStyle::Prominent,
+                            None,
+                            92.0,
+                            true,
+                            theme,
+                        )
+                    {
+                        host.apply_bypass_settings();
+                    }
+                    if swift_button(
+                        ui,
+                        tr("Restore Default"),
+                        SwiftButtonStyle::Bordered,
+                        None,
+                        82.0,
+                        true,
+                        theme,
+                    ) {
+                        host.reset_bypass_settings();
+                    }
+                    let field_w = if dirty { 166.0 } else { 224.0 };
+                    let out = swift_text_field(
+                        ui,
+                        "set_bypass_list",
+                        &mut host.bypass_draft,
+                        "localhost;127.*;192.168.*;<local>",
+                        field_w,
+                        false,
+                        theme,
+                    );
+                    if out.submitted {
+                        host.apply_bypass_settings();
                     }
                 },
             );

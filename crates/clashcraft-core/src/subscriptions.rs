@@ -13,6 +13,42 @@ use crate::profiles::{ProfileStore, synthesize_runtime_yaml};
 const SUBSCRIPTION_USER_AGENT: &str = "clash.meta/1.19 (ClashCraft)";
 const MAX_SUBSCRIPTION_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Parses a `clash://install-config?url=...&name=...` or `mihomo://install-config?url=...` deep link.
+///
+/// Returns `Some((optional_name, decoded_http_url))` when the URI contains a valid HTTP(S) subscription URL.
+#[must_use]
+pub fn parse_clash_deep_link(raw: &str) -> Option<(Option<String>, String)> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("clash://") && !lower.starts_with("mihomo://") {
+        return None;
+    }
+    let (_, query) = trimmed.split_once('?')?;
+    let mut url: Option<String> = None;
+    let mut name: Option<String> = None;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = percent_decode_utf8(&v.replace('+', "%20"));
+        let val = val.trim().to_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "url" => url = Some(val),
+            "name" => name = Some(val),
+            _ => {}
+        }
+    }
+    let url = url?;
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return None;
+    }
+    Some((name, url))
+}
+
 /// Decoded remote subscription response returned by [`fetch_subscription_url`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchedSubscription {
@@ -435,5 +471,23 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn parse_clash_deep_link_decodes_url_and_name() {
+        let link = "clash://install-config?url=https%3A%2F%2Fedge.example.com%2Fsub%3Ftoken%3Dabc%26flag%3Dclash&name=Nebula+Pro";
+        assert_eq!(
+            parse_clash_deep_link(link),
+            Some((
+                Some("Nebula Pro".to_owned()),
+                "https://edge.example.com/sub?token=abc&flag=clash".to_owned()
+            ))
+        );
+        assert_eq!(
+            parse_clash_deep_link("mihomo://install-config?url=http%3A%2F%2F127.0.0.1%2Fa.yaml"),
+            Some((None, "http://127.0.0.1/a.yaml".to_owned()))
+        );
+        assert_eq!(parse_clash_deep_link("clash://install-config?url=ftp://bad"), None);
+        assert_eq!(parse_clash_deep_link("https://example.com/sub"), None);
     }
 }

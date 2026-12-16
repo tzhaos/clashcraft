@@ -174,6 +174,10 @@ fn show_connections_table_body(ui: &mut Ui, host: &mut ClashPanelHost, theme: &X
     let table_h = ui.available_height().max(120.0);
     let table_w = ui.available_width().max(260.0);
     let mut to_close: Option<String> = None;
+    let mut quick_rule: Option<(String, String, String)> = None;
+    let proxy_target = host
+        .primary_group()
+        .map_or_else(|| "PROXY".to_owned(), |g| g.name.clone());
 
     Frame::NONE
         .fill(theme.card_bg)
@@ -185,11 +189,11 @@ fn show_connections_table_body(ui: &mut Ui, host: &mut ClashPanelHost, theme: &X
             ui.set_height(table_h);
             ui.spacing_mut().item_spacing.y = 0.0;
 
-            let c_act = 38.0;
-            let c_traf = 122.0;
-            let c_net = 86.0;
-            let rem = (table_w - c_act - c_traf - c_net).max(200.0);
-            let c_host = (rem * 0.42).round();
+            let c_act = 118.0;
+            let c_traf = 136.0;
+            let c_net = 82.0;
+            let rem = (table_w - 14.0 - c_act - c_traf - c_net).max(160.0);
+            let c_host = (rem * 0.43).round();
             let c_rule = (rem * 0.28).round();
             let c_chain = (rem - c_host - c_rule).max(60.0);
 
@@ -329,6 +333,45 @@ fn show_connections_table_body(ui: &mut Ui, host: &mut ClashPanelHost, theme: &X
                             theme.secondary_label,
                         );
 
+                        // Quick-rule micro actions (`Direct` / `Proxy`) + Close socket button
+                        if !conn.host.is_empty() {
+                            let dir_r = Rect::from_center_size(
+                                Pos2::new(rr.max.x - 92.0, rr.center().y),
+                                Vec2::new(34.0, 20.0),
+                            );
+                            if paint_micro_rule_btn(
+                                ui,
+                                ("cc_conn_dir", &conn.id),
+                                dir_r,
+                                tr("Direct Rule"),
+                                theme.green,
+                            ) {
+                                quick_rule = Some((
+                                    conn.host.clone(),
+                                    "DIRECT".to_owned(),
+                                    conn.id.clone(),
+                                ));
+                            }
+
+                            let prx_r = Rect::from_center_size(
+                                Pos2::new(rr.max.x - 54.0, rr.center().y),
+                                Vec2::new(34.0, 20.0),
+                            );
+                            if paint_micro_rule_btn(
+                                ui,
+                                ("cc_conn_prx", &conn.id),
+                                prx_r,
+                                tr("Proxy Rule"),
+                                theme.accent,
+                            ) {
+                                quick_rule = Some((
+                                    conn.host.clone(),
+                                    proxy_target.clone(),
+                                    conn.id.clone(),
+                                ));
+                            }
+                        }
+
                         let close_r = Rect::from_center_size(
                             Pos2::new(rr.max.x - 19.0, rr.center().y),
                             Vec2::splat(22.0),
@@ -365,9 +408,31 @@ fn show_connections_table_body(ui: &mut Ui, host: &mut ClashPanelHost, theme: &X
                 });
         });
 
-    if let Some(id) = to_close {
+    if let Some((host_str, policy, conn_id)) = quick_rule {
+        host.add_custom_rule("DOMAIN".to_owned(), host_str, policy);
+        host.close_connection(conn_id);
+    } else if let Some(id) = to_close {
         host.close_connection(id);
     }
+}
+
+fn paint_micro_rule_btn(
+    ui: &mut Ui,
+    id_salt: (&str, &str),
+    rect: Rect,
+    label: &str,
+    tint: Color32,
+) -> bool {
+    let resp = ui
+        .interact(rect, ui.scope_id().with(id_salt), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let bg = alpha_tint(tint, if resp.hovered() { 52 } else { 24 });
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), ui_font(10.5), tint);
+    paint_galley_in_rect(ui.painter(), rect, g, tint);
+    resp.clicked()
 }
 
 fn show_rules_table_body(ui: &mut Ui, host: &ClashPanelHost, theme: &XcodeTheme) {

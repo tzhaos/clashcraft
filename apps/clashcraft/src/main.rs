@@ -50,11 +50,18 @@ fn main() -> ExitCode {
     let mut isolated = false;
     let mut start_minimized = false;
     let mut enable_tun = false;
+    let mut deep_link_url: Option<String> = None;
     for arg in cli_args {
         match arg.to_str() {
             Some("--isolated") => isolated = true,
             Some("--minimized" | "--silent") => start_minimized = true,
             Some("--enable-tun") => enable_tun = true,
+            Some(s)
+                if s.to_ascii_lowercase().starts_with("clash://")
+                    || s.to_ascii_lowercase().starts_with("mihomo://") =>
+            {
+                deep_link_url = Some(s.to_owned());
+            }
             _ => {}
         }
     }
@@ -66,7 +73,9 @@ fn main() -> ExitCode {
         if enable_tun {
             std::thread::sleep(Duration::from_millis(450));
         } else {
-            let token = PathBuf::from("__CLASHCRAFT_SHOW__");
+            let token = deep_link_url
+                .as_ref()
+                .map_or_else(|| PathBuf::from("__CLASHCRAFT_SHOW__"), PathBuf::from);
             if craft_app_kit::try_forward_to_running("clashcraft", std::slice::from_ref(&token)) {
                 return ExitCode::SUCCESS;
             }
@@ -77,6 +86,7 @@ fn main() -> ExitCode {
         isolated,
         start_minimized,
         enable_tun,
+        deep_link_url,
     };
     if let Err(err) = run_clashcraft_app(opts) {
         eprintln!("ClashCraft failed to start: {err}");

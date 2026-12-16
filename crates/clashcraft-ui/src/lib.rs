@@ -37,6 +37,7 @@ pub struct ClashLaunchOptions {
     pub isolated: bool,
     pub start_minimized: bool,
     pub enable_tun: bool,
+    pub deep_link_url: Option<String>,
 }
 
 struct ClashCraftEframeApp {
@@ -58,6 +59,9 @@ impl ClashCraftEframeApp {
         host.ensure_initialized();
         if opts.enable_tun {
             host.request_enable_tun_on_startup();
+        }
+        if let Some(ref link) = opts.deep_link_url {
+            host.handle_clash_deep_link(link);
         }
         let single_instance = (!opts.isolated)
             .then(|| craft_app_kit::SingleInstanceServer::start("clashcraft"))
@@ -144,6 +148,10 @@ impl ClashCraftEframeApp {
                     if s == "__CLASHCRAFT_ENABLE_TUN__" || s == "--enable-tun" {
                         self.host.reload_external_state();
                         self.host.request_enable_tun_on_startup();
+                    } else if s.to_ascii_lowercase().starts_with("clash://")
+                        || s.to_ascii_lowercase().starts_with("mihomo://")
+                    {
+                        self.host.handle_clash_deep_link(&s);
                     }
                 }
             }
