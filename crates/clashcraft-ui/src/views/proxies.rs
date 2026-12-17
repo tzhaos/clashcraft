@@ -4,7 +4,7 @@
 
 use egui::{CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 
-use crate::fonts::{mono_font, paint_centered_galley, ui_font};
+use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, sanitize_display_name, ui_font, ui_font_bold};
 use crate::i18n::tr;
 use crate::session::{ActiveContextMenu, ClashPanelHost, ProxySortMode};
 use crate::views::PROXY_GROUP_LIST_WIDTH;
@@ -127,25 +127,31 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                             );
                         }
 
-                        let top_clip = Rect::from_min_max(
-                            Pos2::new(rr.min.x + 10.0, rr.min.y + 4.0),
-                            Pos2::new(rr.max.x - 10.0, rr.min.y + 24.0),
+                        let top_max_w = (rr.width() - 20.0).max(40.0);
+                        let ng = layout_ellipsis(
+                            p,
+                            sanitize_display_name(&grp.name),
+                            if is_sel { ui_font_bold(12.5) } else { ui_font(12.5) },
+                            theme.label,
+                            top_max_w,
                         );
-                        let ng = p.layout_no_wrap(grp.name.clone(), ui_font(12.5), theme.label);
-                        paint_centered_galley(&ui.painter_at(top_clip), rr.min.x + 10.0, rr.min.y + 15.0, ng, theme.label);
+                        paint_centered_galley(p, rr.min.x + 10.0, rr.min.y + 15.0, ng, theme.label);
 
-                        let bot_clip = Rect::from_min_max(
-                            Pos2::new(rr.min.x + 10.0, rr.min.y + 23.0),
-                            Pos2::new((rr.max.x - 10.0 - delay_w).max(rr.min.x + 30.0), rr.max.y - 4.0),
-                        );
-                        let now_txt = if grp.now.is_empty() { "—" } else { &grp.now };
-                        let ag = p.layout_no_wrap(
-                            now_txt.to_owned(),
+                        let bot_max_w = (rr.width() - 20.0 - delay_w).max(30.0);
+                        let now_txt = if grp.now.is_empty() {
+                            "—".to_owned()
+                        } else {
+                            sanitize_display_name(&grp.now)
+                        };
+                        let ag = layout_ellipsis(
+                            p,
+                            now_txt,
                             ui_font(11.0),
                             theme.secondary_label,
+                            bot_max_w,
                         );
                         paint_centered_galley(
-                            &ui.painter_at(bot_clip),
+                            p,
                             rr.min.x + 10.0,
                             rr.min.y + 33.0,
                             ag,
@@ -247,8 +253,8 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
 
                         // Region text filter strip (shown only when 2+ regions exist)
                         if present_regions.len() >= 2 {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                                 if region_tab(ui, tr("All"), host.proxy_region_filter.is_empty(), theme) {
                                     host.proxy_region_filter.clear();
                                 }
@@ -327,14 +333,17 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                                         );
                                     }
 
-                                    // Node name (top-left, clipped)
-                                    let name_clip = Rect::from_min_max(
-                                        Pos2::new(cr.min.x + 12.0, cr.min.y + 4.0),
-                                        Pos2::new((cr.max.x - 12.0 - dw).max(cr.min.x + 40.0), cr.min.y + 28.0),
+                                    // Node name (top-left, sanitized & ellipsis-truncated)
+                                    let name_max_w = (cr.width() - 24.0 - dw).max(40.0);
+                                    let ng = layout_ellipsis(
+                                        p,
+                                        sanitize_display_name(name),
+                                        if is_active { ui_font_bold(12.5) } else { ui_font(12.5) },
+                                        theme.label,
+                                        name_max_w,
                                     );
-                                    let ng = p.layout_no_wrap(name.clone(), ui_font(12.5), theme.label);
                                     paint_centered_galley(
-                                        &ui.painter_at(name_clip),
+                                        p,
                                         cr.min.x + 12.0,
                                         cr.min.y + 18.0,
                                         ng,

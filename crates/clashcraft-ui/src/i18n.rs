@@ -92,14 +92,36 @@ pub fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if b < MB {
-        format!("{:.1} KB", b / KB)
+        format_trimmed_1(b / KB, "KB")
     } else if b < GB {
-        format!("{:.1} MB", b / MB)
+        format_trimmed_1(b / MB, "MB")
     } else if b < TB {
-        format!("{:.2} GB", b / GB)
+        format_trimmed_1(b / GB, "GB")
     } else {
-        format!("{:.2} TB", b / TB)
+        format_trimmed_1(b / TB, "TB")
     }
+}
+
+fn format_trimmed_1(val: f64, unit: &str) -> String {
+    let rounded = (val * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{} {unit}", rounded.round() as u64)
+    } else {
+        format!("{rounded:.1} {unit}")
+    }
+}
+
+/// Formats subscription quota concisely (`42.8 / 200 GB` when units match, else `512 MB / 200 GB`).
+#[must_use]
+pub fn format_quota(used: u64, total: u64) -> String {
+    let u = format_bytes(used);
+    let t = format_bytes(total);
+    if let (Some((u_num, u_unit)), Some((_t_num, t_unit))) = (u.split_once(' '), t.split_once(' '))
+        && u_unit == t_unit
+    {
+        return format!("{u_num} / {t}");
+    }
+    format!("{u} / {t}")
 }
 
 /// Formats a Unix epoch timestamp (`i64`) into a concise relative time (`12 分钟前`, `3 小时前`).

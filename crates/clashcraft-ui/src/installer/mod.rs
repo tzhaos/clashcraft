@@ -8,7 +8,7 @@ use egui::{
     StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
 };
 
-use crate::fonts::{paint_centered_galley, ui_font};
+use crate::fonts::{paint_centered_galley, ui_font, ui_font_bold};
 use crate::i18n::{tr, tr_fmt};
 use crate::icons::paint_app_logo;
 use crate::swift_kit::{
@@ -87,7 +87,7 @@ pub fn show_installer_view(
     };
     let tg = ui
         .painter()
-        .layout_no_wrap(title.to_owned(), ui_font(13.5), theme.label);
+        .layout_no_wrap(title.to_owned(), ui_font_bold(13.5), theme.label);
     paint_centered_galley(ui.painter(), logo_r.max.x + 8.0, top_r.center().y, tg, theme.label);
 
     if frameless && !is_executing {
@@ -132,7 +132,8 @@ pub fn show_installer_view(
                     // Path row
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let fw = (inner_w - 80.0).max(160.0);
+                        let btn_w = 72.0;
+                        let fw = (inner_w - btn_w - 8.0).max(160.0);
                         swift_text_field(
                             ui,
                             "setup_dir",
@@ -147,7 +148,7 @@ pub fn show_installer_view(
                             tr("Browse..."),
                             SwiftButtonStyle::Bordered,
                             None,
-                            72.0,
+                            btn_w,
                             !session.browse_pending,
                             theme,
                         ) {

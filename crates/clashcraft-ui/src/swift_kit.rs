@@ -69,6 +69,9 @@ pub fn swift_button_spec(ui: &mut Ui, spec: SwiftButtonSpec<'_>, theme: &XcodeTh
         enabled,
     } = spec;
     let fg_probe = match (style, enabled) {
+        (SwiftButtonStyle::Prominent | SwiftButtonStyle::Destructive, false) => {
+            Color32::from_white_alpha(205)
+        }
         (_, false) => theme.tertiary_label,
         (SwiftButtonStyle::Prominent | SwiftButtonStyle::Destructive, true) => Color32::WHITE,
         (SwiftButtonStyle::Bordered | SwiftButtonStyle::Subtle, true) => theme.label,
@@ -98,7 +101,7 @@ pub fn swift_button_spec(ui: &mut Ui, spec: SwiftButtonSpec<'_>, theme: &XcodeTh
     match style {
         SwiftButtonStyle::Prominent => {
             let fill = if !enabled {
-                alpha_tint(theme.accent, 90)
+                lerp_color(theme.card_bg, theme.accent, 0.45)
             } else if pressed {
                 Color32::from_rgb(0x00, 0x58, 0xCC)
             } else if hovered {
@@ -110,7 +113,7 @@ pub fn swift_button_spec(ui: &mut Ui, spec: SwiftButtonSpec<'_>, theme: &XcodeTh
         }
         SwiftButtonStyle::Destructive => {
             let fill = if !enabled {
-                alpha_tint(theme.red, 90)
+                lerp_color(theme.card_bg, theme.red, 0.45)
             } else if hovered || pressed {
                 Color32::from_rgb(0xE0, 0x2E, 0x24)
             } else {
@@ -136,14 +139,17 @@ pub fn swift_button_spec(ui: &mut Ui, spec: SwiftButtonSpec<'_>, theme: &XcodeTh
                 rect,
                 cr,
                 fill,
-                Stroke::new(1.0, theme.button_border),
+                Stroke::new(1.0, if enabled { theme.button_border } else { theme.hairline }),
                 StrokeKind::Inside,
             );
         }
         SwiftButtonStyle::Subtle => {
-            if hovered || pressed {
-                p.rect_filled(rect, cr, theme.hover_bg);
-            }
+            let fill = if hovered || pressed {
+                theme.hover_bg
+            } else {
+                theme.subtle_bg
+            };
+            p.rect_filled(rect, cr, fill);
         }
     }
 
@@ -419,7 +425,8 @@ pub fn show_macos_modal_sheet(
     egui::Area::new(id.with("sheet"))
         .order(Order::Foreground)
         .fade_in(false)
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .fixed_pos(bounds.center())
         .show(ctx, |ui| {
             Frame::NONE
                 .fill(theme.popover_bg)
@@ -442,8 +449,7 @@ pub fn show_macos_modal_sheet(
                             ui.set_width(inner_w);
                             ui.label(
                                 egui::RichText::new(title)
-                                    .font(ui_font(15.0))
-                                    .strong()
+                                    .font(crate::fonts::ui_font_bold(15.0))
                                     .color(theme.label),
                             );
                             ui.add_space(14.0);
@@ -542,7 +548,7 @@ pub fn swift_toggle(ui: &mut Ui, id_salt: &str, on: bool, enabled: bool, theme: 
     let on_bg = if enabled {
         theme.accent
     } else {
-        alpha_tint(theme.accent, 110)
+        lerp_color(theme.card_bg, theme.accent, 0.48)
     };
     let track_col = lerp_color(off_bg, on_bg, anim);
     let p = ui.painter();
@@ -587,8 +593,8 @@ pub fn swift_segmented(
     let max_label_w = galleys
         .iter()
         .map(|g| g.size().x)
-        .fold(seg_min_w, f32::max);
-    let seg_w = (max_label_w + 20.0).max(seg_min_w);
+        .fold(0.0_f32, f32::max);
+    let seg_w = (max_label_w + 16.0).max(seg_min_w);
     let total_w = seg_w * labels.len() as f32 + 4.0;
     let (track_r, _) = ui.allocate_exact_size(Vec2::new(total_w, 28.0), Sense::hover());
 
@@ -852,23 +858,20 @@ pub fn swift_text_field(
         StrokeKind::Inside,
     );
 
-    let inner = rect.shrink2(Vec2::new(8.0, 4.0));
-    let mut changed = false;
-    let mut submitted = false;
-    let mut lost_focus = false;
-    ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-        let out = TextEdit::singleline(value)
-            .id(edit_id)
-            .frame(Frame::NONE)
-            .font(ui_font(12.5))
-            .text_color(theme.label)
-            .hint_text(egui::RichText::new(hint).size(12.5).color(theme.tertiary_label))
-            .desired_width(inner.width())
-            .show(ui);
-        changed = out.response.changed();
-        lost_focus = out.response.lost_focus();
-        submitted = lost_focus && ui.input(|i| i.key_pressed(Key::Enter));
-    });
+    let inner = rect.shrink2(Vec2::new(9.0, 5.0));
+    // Use `new_child` so the parent horizontal layout cursor stays at `rect.max.x + item_spacing.x`.
+    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
+    let out = TextEdit::singleline(value)
+        .id(edit_id)
+        .frame(Frame::NONE)
+        .font(ui_font(12.5))
+        .text_color(theme.label)
+        .hint_text(egui::RichText::new(hint).size(12.5).color(theme.tertiary_label))
+        .desired_width(inner.width())
+        .show(&mut child);
+    let changed = out.response.changed();
+    let lost_focus = out.response.lost_focus();
+    let submitted = lost_focus && ui.input(|i| i.key_pressed(Key::Enter));
 
     SwiftTextFieldOut {
         changed,
@@ -917,21 +920,19 @@ pub fn swift_search_field(
     let has_text = !query.is_empty();
     let right_pad = if has_text { 24.0 } else { 8.0 };
     let inner = Rect::from_min_max(
-        Pos2::new(rect.min.x + 25.0, rect.min.y + 4.0),
-        Pos2::new((rect.max.x - right_pad).max(rect.min.x + 40.0), rect.max.y - 4.0),
+        Pos2::new(rect.min.x + 25.0, rect.min.y + 5.0),
+        Pos2::new((rect.max.x - right_pad).max(rect.min.x + 40.0), rect.max.y - 5.0),
     );
-    let mut changed = false;
-    ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-        let out = TextEdit::singleline(query)
-            .id(edit_id)
-            .frame(Frame::NONE)
-            .font(ui_font(12.0))
-            .text_color(theme.label)
-            .hint_text(egui::RichText::new(hint).size(12.0).color(theme.tertiary_label))
-            .desired_width(inner.width())
-            .show(ui);
-        changed = out.response.changed();
-    });
+    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
+    let out = TextEdit::singleline(query)
+        .id(edit_id)
+        .frame(Frame::NONE)
+        .font(ui_font(12.0))
+        .text_color(theme.label)
+        .hint_text(egui::RichText::new(hint).size(12.0).color(theme.tertiary_label))
+        .desired_width(inner.width())
+        .show(&mut child);
+    let mut changed = out.response.changed();
 
     if has_text {
         let clr_r = Rect::from_center_size(
@@ -958,6 +959,20 @@ pub fn swift_search_field(
     }
 
     changed
+}
+
+/// Returns rounded corners matching a row inside a `10px`-rounded [`swift_grouped_card`]
+/// so hover/selection fills never bleed square corners over the outer card border.
+#[must_use]
+pub const fn grouped_row_corners(idx: usize, total: usize) -> CornerRadius {
+    let top = if idx == 0 { 9 } else { 0 };
+    let bot = if idx + 1 == total { 9 } else { 0 };
+    CornerRadius {
+        nw: top,
+        ne: top,
+        sw: bot,
+        se: bot,
+    }
 }
 
 /// SwiftUI `Section` header above a grouped form card.
@@ -1024,23 +1039,22 @@ pub fn swift_form_row(
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
 
-    // Render right control widgets FIRST to capture their exact leftmost boundary pixel.
+    // Render right control widgets FIRST via `new_child` (without disturbing parent layout cursor).
     let max_ctrl_span = (width * 0.68).max(340.0);
     let ctrl_r = Rect::from_min_max(
         Pos2::new((rect.max.x - max_ctrl_span).max(rect.min.x + 104.0), rect.min.y),
         Pos2::new(rect.max.x - 16.0, rect.max.y),
     );
     let mut ctrl_left = rect.max.x - 16.0;
-    ui.scope_builder(UiBuilder::new().max_rect(ctrl_r), |ui| {
-        let inner = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            control(ui);
-        });
-        let used = inner.response.rect;
-        if used.width() > 1.0 && used.min.x < ctrl_left {
-            ctrl_left = used.min.x;
-        }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(ctrl_r));
+    let inner = child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        control(ui);
     });
+    let used = inner.response.rect;
+    if used.width() > 1.0 && used.min.x < ctrl_left {
+        ctrl_left = used.min.x;
+    }
 
     let text_x = rect.min.x + 16.0;
     let text_right = (ctrl_left - 16.0).max(text_x + 48.0);

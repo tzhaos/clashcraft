@@ -103,7 +103,9 @@ fn compress_bundle_to_zip_bytes(
     let est = clashcraft_exe_bytes.len() / 2 + mihomo_exe_bytes.map_or(0, |b| b.len() / 2);
     let cursor = Cursor::new(Vec::with_capacity(est));
     let mut writer = zip::ZipWriter::new(cursor);
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(9));
 
     writer
         .start_file("clashcraft.exe", opts)

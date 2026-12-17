@@ -16,7 +16,7 @@ use egui::{
 };
 use parking_lot::Mutex;
 
-use crate::fonts::{mono_font, paint_centered_galley, ui_font};
+use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, sanitize_display_name, ui_font, ui_font_bold};
 use crate::i18n::tr;
 use crate::icons::{SfIcon, paint_app_logo, paint_sf_icon};
 use crate::session::{
@@ -228,13 +228,13 @@ pub fn show_clashcraft_workbench(
         render_active_context_menu(ctx, full, &menu, host, theme);
     }
 
-    // 4. Modal sheets (Import / Edit Subscription / Add-Edit Rule)
+    // 4. Modal sheets (Import / Edit Subscription / Add-Edit Rule) centered in canvas_rect
     if host.add_sub_dialog.is_some() {
-        render_import_subscription_modal(ctx, detail_rect, host, theme);
+        render_import_subscription_modal(ctx, canvas_rect, host, theme);
     } else if host.edit_profile_dialog.is_some() {
-        render_edit_profile_modal(ctx, detail_rect, host, theme);
+        render_edit_profile_modal(ctx, canvas_rect, host, theme);
     } else if host.edit_rule_dialog.is_some() {
-        render_edit_rule_modal(ctx, detail_rect, host, theme);
+        render_edit_rule_modal(ctx, canvas_rect, host, theme);
     }
 
     // 5. Subtle toast notifications
@@ -298,7 +298,7 @@ fn render_sidebar(
     paint_app_logo(ui.painter(), logo_r);
     let title_g = ui.painter().layout_no_wrap(
         "ClashCraft".to_owned(),
-        ui_font(13.5),
+        ui_font_bold(14.0),
         theme.label,
     );
     paint_centered_galley(ui.painter(), logo_r.max.x + 8.0, hdr.center().y, title_g, theme.label);
@@ -474,7 +474,7 @@ fn render_page_header(
         | ClashViewTab::Settings => {
             let tg = ui.painter().layout_no_wrap(
                 tr(host.active_view.label_key()).to_owned(),
-                ui_font(14.0),
+                ui_font_bold(14.5),
                 theme.label,
             );
             paint_centered_galley(ui.painter(), rect.min.x + 20.0, rect.center().y, tg, theme.label);
@@ -483,10 +483,11 @@ fn render_page_header(
             // [规则 | 全局 | 直连] segmented aligned above 188px group list
             let mode_r = Rect::from_min_size(
                 Pos2::new(rect.min.x + 12.0, rect.min.y),
-                Vec2::new(PROXY_GROUP_LIST_WIDTH - 20.0, rect.height()),
+                Vec2::new(PROXY_GROUP_LIST_WIDTH - 24.0, rect.height()),
             );
+            let mut mode_end_x = rect.min.x + PROXY_GROUP_LIST_WIDTH;
             ui.scope_builder(UiBuilder::new().max_rect(mode_r), |ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let inner = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let labels = [tr("Rule"), tr("Global"), tr("Direct")];
                     let idx = match host.settings.mode {
                         ProxyMode::Rule => 0,
@@ -502,19 +503,18 @@ fn render_page_header(
                         host.switch_mode(m);
                     }
                 });
+                if inner.response.rect.max.x > mode_end_x {
+                    mode_end_x = inner.response.rect.max.x;
+                }
             });
-            // Selected group title aligned with node grid
+            // Selected group title aligned with node grid, guaranteed never to overlap segmented control or search
+            let title_x = (mode_end_x + 16.0).max(rect.min.x + PROXY_GROUP_LIST_WIDTH + 16.0);
+            let title_max_w = (right_limit - 312.0 - title_x).max(60.0);
             let gname = host
                 .primary_group()
-                .map_or_else(|| tr("Nodes").to_owned(), |g| g.name.clone());
-            let tg = ui.painter().layout_no_wrap(gname, ui_font(14.0), theme.label);
-            paint_centered_galley(
-                ui.painter(),
-                rect.min.x + PROXY_GROUP_LIST_WIDTH + 16.0,
-                rect.center().y,
-                tg,
-                theme.label,
-            );
+                .map_or_else(|| tr("Nodes").to_owned(), |g| sanitize_display_name(&g.name));
+            let tg = layout_ellipsis(ui.painter(), gname, ui_font_bold(14.0), theme.label, title_max_w);
+            paint_centered_galley(ui.painter(), title_x, rect.center().y, tg, theme.label);
         }
         ClashViewTab::Rules => {
             let seg_r = Rect::from_min_size(
@@ -601,7 +601,7 @@ fn render_page_header(
                     if let Some(picked) = swift_popup_picker(
                         ui,
                         "hdr_proxy_sort",
-                        94.0,
+                        100.0,
                         &sort_opts,
                         sort_idx,
                         theme,

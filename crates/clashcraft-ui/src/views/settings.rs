@@ -30,14 +30,11 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
         .id_salt("cc_settings_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            Frame::NONE
-                .inner_margin(Margin {
-                    left: side_pad as i8,
-                    right: side_pad as i8,
-                    top: 18,
-                    bottom: 20,
-                })
-                .show(ui, |ui| {
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(side_pad);
+                ui.vertical(|ui| {
                     ui.set_width(card_w);
                     ui.spacing_mut().item_spacing.y = 0.0;
 
@@ -302,8 +299,10 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                         });
                     });
 
-                    let _ = (Align::Center, Layout::default(), Vec2::ZERO);
+                    let _ = (Align::Center, Layout::default(), Vec2::ZERO, Frame::NONE, Margin::ZERO);
                 });
+            });
+            ui.add_space(20.0);
         });
 
     theme_changed

@@ -1,13 +1,17 @@
-//! Crisp UI & Monospace font setup and cached optical baseline centering (`"\u{4E2D}H"`).
+//! Crisp UI, SemiBold, & Monospace font setup (with `Segoe UI Symbol` fallback),
+//! optical baseline centering, ellipsis truncation, and emoji-tofu sanitization.
 
-use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{Color32, Context, FontData, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect};
 use std::sync::Arc;
 
-const FONTS_INSTALLED_KEY: &str = "clashcraft_fonts_installed_v1";
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily, LayoutJob, TextWrapping};
+use egui::{Color32, Context, FontData, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, TextFormat};
 
-/// Installs Windows 11 `Segoe UI Variable` + `Microsoft YaHei UI` (`msyh.ttc` face 1) and
-/// `Cascadia Mono` / `Consolas` once per `egui::Context`.
+const FONTS_INSTALLED_KEY: &str = "clashcraft_fonts_installed_v2";
+const SEMIBOLD_FAMILY: &str = "semibold";
+
+/// Installs Windows 11 `Segoe UI Variable` + `Microsoft YaHei UI` (`msyh.ttc` face 1),
+/// a true `semibold` family (`seguisb.ttf` + `msyhbd.ttc` face 1), `Cascadia Mono`,
+/// and `Segoe UI Symbol` (`seguisym.ttf`) monochrome fallback once per `egui::Context`.
 pub fn ensure_fonts_installed(ctx: &Context) {
     let key = Id::NULL.with(FONTS_INSTALLED_KEY);
     if ctx.data_mut(|d| d.get_temp::<bool>(key).unwrap_or(false)) {
@@ -19,6 +23,7 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
         .join("Fonts");
+    let sb_fam = FontFamily::Name(Arc::from(SEMIBOLD_FAMILY));
 
     // 1. Primary Latin UI font (`SegUIVar.ttf` or `segoeui.ttf`)
     for latin in ["SegUIVar.ttf", "segoeui.ttf"] {
@@ -35,16 +40,60 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         }
     }
 
-    // 2. Crisp CJK UI fallback (`msyh.ttc` index 1 = Microsoft YaHei UI)
+    // 2. SemiBold Latin UI font (`seguisb.ttf` or `segoeuib.ttf`)
+    for latin_sb in ["seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"] {
+        if let Ok(bytes) = std::fs::read(win_fonts.join(latin_sb)) {
+            ctx.add_font(FontInsert::new(
+                "clashcraft_ui_latin_sb",
+                FontData::from_owned(bytes),
+                vec![InsertFontFamily {
+                    family: sb_fam.clone(),
+                    priority: FontPriority::Highest,
+                }],
+            ));
+            break;
+        }
+    }
+
+    // 3. Bold CJK UI fallback (`msyhbd.ttc` index 1 = Microsoft YaHei UI Bold)
+    if let Ok(bytes) = std::fs::read(win_fonts.join("msyhbd.ttc")) {
+        let mut data = FontData::from_owned(bytes);
+        data.index = 1;
+        data.tweak = egui::FontTweak {
+            scale: 0.96,
+            y_offset_factor: 0.0,
+            ..Default::default()
+        };
+        ctx.add_font(FontInsert::new(
+            "clashcraft_ui_cjk_sb",
+            data,
+            vec![InsertFontFamily {
+                family: sb_fam.clone(),
+                priority: FontPriority::Lowest,
+            }],
+        ));
+    }
+
+    // 4. Crisp CJK UI fallback (`msyh.ttc` index 1 = Microsoft YaHei UI)
+    // Apply subtle FontTweak so CJK glyphs align cleanly on the Segoe UI Variable baseline.
     if let Ok(bytes) = std::fs::read(win_fonts.join("msyh.ttc")) {
         let mut data = FontData::from_owned(bytes);
         data.index = 1;
+        data.tweak = egui::FontTweak {
+            scale: 0.96,
+            y_offset_factor: 0.0,
+            ..Default::default()
+        };
         ctx.add_font(FontInsert::new(
             "clashcraft_ui_cjk",
             data,
             vec![
                 InsertFontFamily {
                     family: FontFamily::Proportional,
+                    priority: FontPriority::Lowest,
+                },
+                InsertFontFamily {
+                    family: sb_fam.clone(),
                     priority: FontPriority::Lowest,
                 },
                 InsertFontFamily {
@@ -55,7 +104,7 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         ));
     }
 
-    // 3. Xcode Console-grade monospace (`CascadiaMono.ttf` or `consola.ttf`)
+    // 5. Monospace (`CascadiaMono.ttf` or `consola.ttf`)
     for mono in ["CascadiaMono.ttf", "consola.ttf"] {
         if let Ok(bytes) = std::fs::read(win_fonts.join(mono)) {
             ctx.add_font(FontInsert::new(
@@ -69,15 +118,81 @@ pub fn ensure_fonts_installed(ctx: &Context) {
             break;
         }
     }
+
+    // 6. Monochrome Unicode symbol fallback (`seguisym.ttf`) so standard symbols never render as `□`
+    if let Ok(bytes) = std::fs::read(win_fonts.join("seguisym.ttf")) {
+        ctx.add_font(FontInsert::new(
+            "clashcraft_ui_sym",
+            FontData::from_owned(bytes),
+            vec![
+                InsertFontFamily {
+                    family: FontFamily::Proportional,
+                    priority: FontPriority::Lowest,
+                },
+                InsertFontFamily {
+                    family: sb_fam,
+                    priority: FontPriority::Lowest,
+                },
+                InsertFontFamily {
+                    family: FontFamily::Monospace,
+                    priority: FontPriority::Lowest,
+                },
+            ],
+        ));
+    }
 }
 
-/// Computes a font-level optical center Y offset using a canonical CJK + cap-height probe (`"中H"`)
-/// so words with descenders (`Proxy`, `Global`) and words without (`Rule`, `概览`) share one exact baseline.
+/// Strips color-emoji / regional-indicator flag codepoints (`U+1F000..=U+1FFFF`), variation
+/// selectors (`U+FE0E`/`U+FE0F`), and ZWJ (`U+200D`) that `ab_glyph` would otherwise draw as `□`
+/// tofu boxes in proxy node/group names, collapsing any leftover duplicate spaces.
+#[must_use]
+pub fn sanitize_display_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let cp = ch as u32;
+        let is_unrenderable_emoji = (0x1F000..=0x1FFFF).contains(&cp)
+            || cp == 0xFE0E
+            || cp == 0xFE0F
+            || cp == 0x200D
+            || cp == 0x20E3
+            || (0xE0020..=0xE007F).contains(&cp);
+        if is_unrenderable_emoji {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        raw.trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Computes a font-level optical center Y offset using `"0H"` for monospace fonts and `"\u{4E2D}H"`
+/// for proportional/semibold fonts so adjacent `ui_font` and `mono_font` labels share one crisp line.
 #[must_use]
 pub fn font_optical_center_y(painter: &Painter, galley: &Arc<Galley>) -> f32 {
     if let Some(sec) = galley.job.sections.first() {
+        let probe_txt = match sec.format.font_id.family {
+            FontFamily::Monospace => "0H",
+            _ => "\u{4E2D}H",
+        };
         let probe = painter.layout_no_wrap(
-            "\u{4E2D}H".to_owned(),
+            probe_txt.to_owned(),
             sec.format.font_id.clone(),
             Color32::WHITE,
         );
@@ -96,6 +211,32 @@ pub fn font_optical_center_y(painter: &Painter, galley: &Arc<Galley>) -> f32 {
     } else {
         galley.size().y * 0.5
     }
+}
+
+/// Layouts a single-line string truncated cleanly with `…` when wider than `max_width`.
+#[must_use]
+pub fn layout_ellipsis(
+    painter: &Painter,
+    text: impl Into<String>,
+    font_id: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(
+        text.into(),
+        TextFormat {
+            font_id,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = TextWrapping {
+        max_width: max_width.max(8.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
 }
 
 /// Paints `galley` left-aligned at `left_x` and optically centered on `center_y`.
@@ -127,6 +268,11 @@ pub fn paint_galley_in_rect(
 #[must_use]
 pub fn ui_font(size: f32) -> FontId {
     FontId::proportional(size)
+}
+
+#[must_use]
+pub fn ui_font_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(Arc::from(SEMIBOLD_FAMILY)))
 }
 
 #[must_use]

@@ -2,15 +2,15 @@
 
 use clashcraft_core::LogLevel;
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
-    Stroke, Ui, UiBuilder, Vec2,
+    Align, Color32, CornerRadius, CursorIcon, Layout, Pos2, Rect, ScrollArea, Sense, Stroke, Ui,
+    UiBuilder, Vec2,
 };
 
-use crate::fonts::{mono_font, paint_centered_galley, ui_font};
+use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, ui_font};
 use crate::i18n::{format_bytes, tr};
 use crate::icons::{SfIcon, paint_sf_icon};
 use crate::session::{ActiveContextMenu, ClashPanelHost, RulesSubTab};
-use crate::swift_kit::{SwiftButtonStyle, swift_button, swift_grouped_card, swift_toggle};
+use crate::swift_kit::{SwiftButtonStyle, grouped_row_corners, swift_button, swift_grouped_card, swift_toggle};
 use crate::views::swift_detail_scroll;
 use crate::xcode_theme::XcodeTheme;
 
@@ -216,7 +216,7 @@ pub fn show_connections_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &Xco
         };
         let net_s = sel.network.to_ascii_uppercase();
         let info_s = format!(
-            "{proc_s}  ·  {ip_s}:{} ({net_s})  ·  ↑ {}  ↓ {}",
+            "{proc_s} · {ip_s}:{} ({net_s}) · ↑ {} ↓ {}",
             sel.destination_port,
             format_bytes(sel.upload),
             format_bytes(sel.download),
@@ -295,11 +295,17 @@ fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
                 );
                 let is_drag_src = dragging_from == Some(idx);
                 if is_menu || is_drag_src {
-                    ui.painter()
-                        .rect_filled(rr, CornerRadius::ZERO, theme.accent_soft);
+                    ui.painter().rect_filled(
+                        rr.shrink2(Vec2::new(1.0, if idx == 0 || !has_div { 1.0 } else { 0.0 })),
+                        grouped_row_corners(idx, total),
+                        theme.accent_soft,
+                    );
                 } else if resp.hovered() {
-                    ui.painter()
-                        .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
+                    ui.painter().rect_filled(
+                        rr.shrink2(Vec2::new(1.0, if idx == 0 || !has_div { 1.0 } else { 0.0 })),
+                        grouped_row_corners(idx, total),
+                        theme.table_alt_row,
+                    );
                 }
 
                 // Drag handle on far left
@@ -561,52 +567,54 @@ pub fn show_logs_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme
     let mut new_sel: Option<usize> = None;
     let mut open_menu: Option<(Pos2, String)> = None;
 
-    ScrollArea::vertical()
-        .id_salt("cc_logs_stream")
-        .auto_shrink([false, false])
-        .stick_to_bottom(!host.log_paused)
-        .show_rows(ui, log_h, rows.len(), |ui, range| {
-            Frame::NONE
-                .inner_margin(Margin::symmetric(0, 6))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for pos in range {
-                        let (orig_idx, entry) = rows[pos];
-                        let is_sel = host.selected_log_idx == Some(orig_idx);
-                        let (rr, resp) =
-                            ui.allocate_exact_size(Vec2::new(w, log_h), Sense::click());
-                        if is_sel {
-                            ui.painter()
-                                .rect_filled(rr, CornerRadius::ZERO, theme.accent_soft);
-                        } else if resp.hovered() {
-                            ui.painter()
-                                .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
-                        }
-
-                        let time_s = format_hms(entry.timestamp_secs);
-                        let (lvl_s, lvl_col, msg_col) = match entry.level {
-                            LogLevel::Debug => ("DBG", theme.tertiary_label, theme.secondary_label),
-                            LogLevel::Info => ("INFO", theme.tertiary_label, theme.label),
-                            LogLevel::Warning => ("WARN", theme.warn_text, theme.label),
-                            LogLevel::Error => ("ERR", theme.danger_text, theme.danger_text),
-                        };
-                        let cy = rr.center().y;
-                        paint_col_text(ui, x_time, 66.0, cy, &time_s, true, theme.tertiary_label);
-                        paint_col_text(ui, x_lvl, 44.0, cy, lvl_s, true, lvl_col);
-                        paint_col_text(ui, x_msg, msg_w, cy, &entry.payload, true, msg_col);
-
-                        if resp.clicked() {
-                            new_sel = Some(orig_idx);
-                        }
-                        if resp.secondary_clicked() {
-                            new_sel = Some(orig_idx);
-                            let pos = resp.interact_pointer_pos().unwrap_or(rr.center());
-                            let line = format!("{time_s} {lvl_s} {}", entry.payload);
-                            open_menu = Some((pos, line));
-                        }
+    let log_area = Rect::from_min_max(
+        Pos2::new(full.min.x, full.min.y + 6.0),
+        Pos2::new(full.max.x, (full.max.y - 6.0).max(full.min.y + log_h)),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(log_area), |ui| {
+        ScrollArea::vertical()
+            .id_salt("cc_logs_stream")
+            .auto_shrink([false, false])
+            .stick_to_bottom(!host.log_paused)
+            .show_rows(ui, log_h, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for pos in range {
+                    let (orig_idx, entry) = rows[pos];
+                    let is_sel = host.selected_log_idx == Some(orig_idx);
+                    let (rr, resp) =
+                        ui.allocate_exact_size(Vec2::new(w, log_h), Sense::click());
+                    if is_sel {
+                        ui.painter()
+                            .rect_filled(rr, CornerRadius::ZERO, theme.accent_soft);
+                    } else if resp.hovered() {
+                        ui.painter()
+                            .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
                     }
-                });
-        });
+
+                    let time_s = format_hms(entry.timestamp_secs);
+                    let (lvl_s, lvl_col, msg_col) = match entry.level {
+                        LogLevel::Debug => ("DBG", theme.tertiary_label, theme.secondary_label),
+                        LogLevel::Info => ("INFO", theme.tertiary_label, theme.label),
+                        LogLevel::Warning => ("WARN", theme.warn_text, theme.label),
+                        LogLevel::Error => ("ERR", theme.danger_text, theme.danger_text),
+                    };
+                    let cy = rr.center().y;
+                    paint_col_text(ui, x_time, 66.0, cy, &time_s, true, theme.tertiary_label);
+                    paint_col_text(ui, x_lvl, 44.0, cy, lvl_s, true, lvl_col);
+                    paint_col_text(ui, x_msg, msg_w, cy, &entry.payload, true, msg_col);
+
+                    if resp.clicked() {
+                        new_sel = Some(orig_idx);
+                    }
+                    if resp.secondary_clicked() {
+                        new_sel = Some(orig_idx);
+                        let pos = resp.interact_pointer_pos().unwrap_or(rr.center());
+                        let line = format!("{time_s} {lvl_s} {}", entry.payload);
+                        open_menu = Some((pos, line));
+                    }
+                }
+            });
+    });
 
     if let Some(i) = new_sel {
         host.selected_log_idx = Some(i);
@@ -647,10 +655,8 @@ fn paint_col_text(
     color: Color32,
 ) {
     let font = if mono { mono_font(12.0) } else { ui_font(12.5) };
-    let clip = Rect::from_min_max(Pos2::new(x, cy - 14.0), Pos2::new(x + max_w.max(12.0), cy + 14.0));
-    let tp = ui.painter_at(clip);
-    let g = tp.layout_no_wrap(text.to_owned(), font, color);
-    paint_centered_galley(&tp, x, cy, g, color);
+    let g = layout_ellipsis(ui.painter(), text, font, color, max_w.max(12.0));
+    paint_centered_galley(ui.painter(), x, cy, g, color);
 }
 
 fn paint_col_text_right(
