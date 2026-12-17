@@ -212,8 +212,8 @@ Proxy core stopped	代理内核已停止
 Validating core binary...	正在校验内核文件...
 Mihomo core ready: {ver}	Mihomo 内核已就绪：{ver}
 Start the proxy core before enabling System Proxy.	请先启动代理内核，再开启系统代理。
-System Proxy enabled	已开启系统代理
-System Proxy restored	已还原系统代理设置
+System Proxy enabled	系统代理已开启
+System Proxy restored	系统代理已关闭
 TUN mode enabled	已开启 TUN 虚拟网卡模式
 TUN mode disabled	已关闭 TUN 虚拟网卡模式
 Launching elevated ClashCraft for TUN mode...	正在请求管理员权限以开启 TUN 模式...

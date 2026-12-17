@@ -64,6 +64,6 @@ pub use subscriptions::{
 };
 pub use system_proxy::{
     SystemProxyController, clear_stale_loopback_proxy, get_live_system_proxy,
-    is_loopback_proxy_server,
+    is_loopback_proxy_server, wait_for_local_port,
 };
 pub use ws_stream::{WsStreamConfig, stream_ws_text_frames};

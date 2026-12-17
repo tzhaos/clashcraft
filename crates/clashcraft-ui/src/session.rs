@@ -28,7 +28,7 @@ use clashcraft_core::{
     import_remote_profile, load_runtime_state, load_settings_from_dir, managed_core_path,
     parse_clash_deep_link, probe_core_binary, probe_exit_ip, save_runtime_state,
     save_settings_to_dir, stream_ws_text_frames, synthesize_runtime_yaml, update_geodata_files,
-    update_remote_profile,
+    update_remote_profile, wait_for_local_port,
 };
 use clashcraft_tray::TunServiceStatus;
 use parking_lot::Mutex;
@@ -43,7 +43,9 @@ pub enum ToastTone {
 #[derive(Clone, Debug)]
 pub struct ToastNotice {
     pub tone: ToastTone,
+    pub key: Option<&'static str>,
     pub message: String,
+    pub duration_secs: f32,
     pub created_at: web_time::Instant,
 }
 
@@ -356,6 +358,7 @@ pub struct ClashPanelHost {
     pending_auto_start_with_tun: bool,
     last_watchdog_check: Option<web_time::Instant>,
     last_proxy_reconcile: Option<web_time::Instant>,
+    core_started_at: Option<web_time::Instant>,
     auto_restart_attempts: u8,
     last_auto_update_check: Option<web_time::Instant>,
     last_auto_update_attempt: HashMap<String, i64>,
@@ -437,6 +440,7 @@ impl ClashPanelHost {
             pending_auto_start_with_tun: false,
             last_watchdog_check: None,
             last_proxy_reconcile: None,
+            core_started_at: None,
             auto_restart_attempts: 0,
             last_auto_update_check: None,
             last_auto_update_attempt: HashMap::new(),
@@ -592,6 +596,7 @@ impl ClashPanelHost {
             if !self.core_manager.lock().is_running() {
                 self.stop_all_ws_streams();
                 self.core_state = CoreState::Stopped;
+                self.core_started_at = None;
                 self.active_controller.clear();
                 self.active_secret.clear();
                 if self.auto_restart_attempts < 3 {
@@ -607,6 +612,13 @@ impl ClashPanelHost {
 
     fn maybe_reconcile_system_proxy(&mut self, tab_visible: bool) {
         if self.isolated || !tab_visible {
+            return;
+        }
+        if !matches!(self.core_state, CoreState::Running { .. })
+            || self
+                .core_started_at
+                .is_none_or(|t| t.elapsed().as_secs_f32() < 4.0)
+        {
             return;
         }
         if self
@@ -696,7 +708,11 @@ impl ClashPanelHost {
         if self.is_core_running() {
             self.hot_reload_active_profile();
         }
-        self.push_success(crate::i18n::tr_fmt("Rule added: {0}", &[("0", &summary)]));
+        self.push_toast(
+            ToastTone::Success,
+            Some("rule"),
+            crate::i18n::tr_fmt("Rule added: {0}", &[("0", &summary)]),
+        );
     }
 
     pub fn toggle_custom_rule(&mut self, idx: usize) {
@@ -820,9 +836,13 @@ impl ClashPanelHost {
                 {
                     self.hot_reload_active_profile();
                 }
-                self.push_success(crate::i18n::tr("Reloaded"));
+                self.push_toast(
+                    ToastTone::Success,
+                    Some("profile"),
+                    crate::i18n::tr("Reloaded"),
+                );
             }
-            Err(err) => self.push_error(err),
+            Err(err) => self.push_toast(ToastTone::Error, Some("profile"), err),
         }
     }
 
@@ -835,12 +855,16 @@ impl ClashPanelHost {
         match store.read_yaml(profile_id) {
             Ok(content) => {
                 if let Err(err) = fs::write(dest, content) {
-                    self.push_error(err.to_string());
+                    self.push_toast(ToastTone::Error, Some("profile"), err.to_string());
                 } else {
-                    self.push_success(crate::i18n::tr("Exported"));
+                    self.push_toast(
+                        ToastTone::Success,
+                        Some("profile"),
+                        crate::i18n::tr("Exported"),
+                    );
                 }
             }
-            Err(err) => self.push_error(err),
+            Err(err) => self.push_toast(ToastTone::Error, Some("profile"), err),
         }
     }
 
@@ -1002,7 +1026,7 @@ impl ClashPanelHost {
             ProxyEnvShell::Address => format!("127.0.0.1:{port}"),
         };
         ctx.copy_text(text);
-        self.push_success(format!("127.0.0.1:{port}"));
+        self.push_toast(ToastTone::Success, Some("copy"), format!("127.0.0.1:{port}"));
     }
 
     /// Copies a ready-to-paste PowerShell terminal proxy command for the local mixed port.
@@ -1189,6 +1213,12 @@ impl ClashPanelHost {
                         .start(&core_exe, &data_dir, &profile_yaml, &settings),
                 )
             };
+            if result.is_ok() {
+                let _ = wait_for_local_port(
+                    settings.mixed_port,
+                    std::time::Duration::from_millis(1500),
+                );
+            }
             let _ = tx.send(ClashEvent::CoreStarted {
                 via_service,
                 result,
@@ -1206,6 +1236,7 @@ impl ClashPanelHost {
         }
         self.core_manager.lock().stop();
         self.core_state = CoreState::Stopped;
+        self.core_started_at = None;
         self.live_tun_verified = None;
         self.active_controller.clear();
         self.active_secret.clear();
@@ -1488,17 +1519,21 @@ impl ClashPanelHost {
             let was_active = self.proxy_ctrl.is_active();
             match self
                 .proxy_ctrl
-                .enable(self.settings.mixed_port, &self.settings.system_proxy_bypass)
+                .reassert(self.settings.mixed_port, &self.settings.system_proxy_bypass)
             {
                 Ok(()) => {
                     self.settings.system_proxy_enabled = true;
                     self.save_settings();
                     self.sync_runtime_state();
                     if !was_active {
-                        self.push_success(crate::i18n::tr("System Proxy enabled"));
+                        self.push_toast(
+                            ToastTone::Success,
+                            Some("sys_proxy"),
+                            crate::i18n::tr("System Proxy enabled"),
+                        );
                     }
                 }
-                Err(err) => self.push_error(err),
+                Err(err) => self.push_toast(ToastTone::Error, Some("sys_proxy"), err),
             }
         } else {
             match self
@@ -1509,9 +1544,13 @@ impl ClashPanelHost {
                     self.settings.system_proxy_enabled = false;
                     self.save_settings();
                     self.sync_runtime_state();
-                    self.push_info(crate::i18n::tr("System Proxy restored"));
+                    self.push_toast(
+                        ToastTone::Info,
+                        Some("sys_proxy"),
+                        crate::i18n::tr("System Proxy restored"),
+                    );
                 }
-                Err(err) => self.push_error(err),
+                Err(err) => self.push_toast(ToastTone::Error, Some("sys_proxy"), err),
             }
         }
     }
@@ -1520,9 +1559,13 @@ impl ClashPanelHost {
     pub fn toggle_tun(&mut self, enable: bool) {
         if enable && !self.can_use_tun() {
             self.tun_needs_elevation_action = true;
-            self.push_error(crate::i18n::tr(
-                "TUN mode requires administrator privileges. Restart ClashCraft as Administrator to enable TUN.",
-            ));
+            self.push_toast(
+                ToastTone::Error,
+                Some("tun"),
+                crate::i18n::tr(
+                    "TUN mode requires administrator privileges. Restart ClashCraft as Administrator to enable TUN.",
+                ),
+            );
             return;
         }
         self.tun_needs_elevation_action = false;
@@ -1751,6 +1794,7 @@ impl ClashPanelHost {
         }
         self.core_manager.lock().stop();
         self.core_state = CoreState::Stopped;
+        self.core_started_at = None;
         self.live_tun_verified = None;
         self.active_controller.clear();
         self.active_secret.clear();
@@ -1935,7 +1979,9 @@ impl ClashPanelHost {
                 }
                 Err(err) => self.push_error(err),
             },
-            ClashEvent::ModeChanged(Err(err)) => self.push_error(err),
+            ClashEvent::ModeChanged(Err(err)) => {
+                self.push_toast(ToastTone::Error, Some("mode"), err);
+            }
             ClashEvent::ModeChanged(Ok(_)) => {
                 self.sync_runtime_state();
             }
@@ -1945,16 +1991,24 @@ impl ClashPanelHost {
                     self.sync_runtime_state();
                     self.refresh_configs_summary();
                     if enabled {
-                        self.push_success(crate::i18n::tr("TUN mode enabled"));
+                        self.push_toast(
+                            ToastTone::Success,
+                            Some("tun"),
+                            crate::i18n::tr("TUN mode enabled"),
+                        );
                     } else {
-                        self.push_info(crate::i18n::tr("TUN mode disabled"));
+                        self.push_toast(
+                            ToastTone::Info,
+                            Some("tun"),
+                            crate::i18n::tr("TUN mode disabled"),
+                        );
                     }
                 }
                 Err(err) => {
                     self.settings.tun_enabled = !enabled;
                     self.save_settings();
                     self.sync_runtime_state();
-                    self.push_error(err);
+                    self.push_toast(ToastTone::Error, Some("tun"), err);
                 }
             },
             ClashEvent::ConfigsVerified(Ok(cfg)) => {
@@ -2055,11 +2109,12 @@ impl ClashPanelHost {
                     controller_addr: info.controller_addr,
                     pid: info.pid,
                 };
+                self.core_started_at = Some(web_time::Instant::now());
                 self.refresh_proxies();
                 self.refresh_rules();
                 self.refresh_configs_summary();
-                if self.settings.system_proxy_enabled && !self.proxy_ctrl.is_active() {
-                    let _ = self.proxy_ctrl.enable(
+                if !self.isolated && self.settings.system_proxy_enabled {
+                    let _ = self.proxy_ctrl.reassert(
                         self.settings.mixed_port,
                         &self.settings.system_proxy_bypass,
                     );
@@ -2294,28 +2349,39 @@ impl ClashPanelHost {
         probe_core_binary(path)
     }
 
-    pub fn push_info(&mut self, msg: impl Into<String>) {
+    pub fn push_toast(
+        &mut self,
+        tone: ToastTone,
+        key: Option<&'static str>,
+        msg: impl Into<String>,
+    ) {
+        if let Some(k) = key {
+            self.pending_notifications.retain(|n| n.key != Some(k));
+        }
+        let duration_secs = match tone {
+            ToastTone::Error => 4.5,
+            ToastTone::Success => 2.4,
+            ToastTone::Info => 2.2,
+        };
         self.pending_notifications.push(ToastNotice {
-            tone: ToastTone::Info,
+            tone,
+            key,
             message: msg.into(),
+            duration_secs,
             created_at: web_time::Instant::now(),
         });
+    }
+
+    pub fn push_info(&mut self, msg: impl Into<String>) {
+        self.push_toast(ToastTone::Info, None, msg);
     }
 
     pub fn push_success(&mut self, msg: impl Into<String>) {
-        self.pending_notifications.push(ToastNotice {
-            tone: ToastTone::Success,
-            message: msg.into(),
-            created_at: web_time::Instant::now(),
-        });
+        self.push_toast(ToastTone::Success, None, msg);
     }
 
     pub fn push_error(&mut self, msg: impl Into<String>) {
-        self.pending_notifications.push(ToastNotice {
-            tone: ToastTone::Error,
-            message: msg.into(),
-            created_at: web_time::Instant::now(),
-        });
+        self.push_toast(ToastTone::Error, None, msg);
     }
 }
 

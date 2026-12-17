@@ -5,10 +5,33 @@
 //! restores that exact snapshot on `disable_and_restore()` or `Drop` so stopping the core,
 //! closing ClashCraft, or upgrading over a running instance never leaves the machine offline.
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
 use craft_win_shell::{
     SystemProxySnapshot, native_get_system_proxy, native_is_process_elevated,
     native_restore_system_proxy, native_set_system_proxy,
 };
+
+/// Polls `127.0.0.1:<port>` until it accepts a TCP connection or `timeout` expires.
+/// Safe to call on a background worker thread before re-enabling the Windows system proxy.
+#[must_use]
+pub fn wait_for_local_port(port: u16, timeout: Duration) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
 
 /// Returns `true` when `server` points to ClashCraft's own local loopback proxy (`127.0.0.1:<port>`
 /// or `localhost:<port>`, with or without `http://` scheme).
@@ -102,6 +125,37 @@ impl SystemProxyController {
                 snap.bypass.clear();
             }
             self.original_snapshot = Some(snap);
+        }
+        let server = format!("127.0.0.1:{port}");
+        native_set_system_proxy(true, &server, bypass)?;
+        self.active = true;
+        self.active_port = port;
+        Ok(())
+    }
+
+    /// Re-asserts the system proxy after a kernel start/upgrade.
+    ///
+    /// If Windows WinINet already points at `127.0.0.1:<port>` (for example, after an upgrade
+    /// replaced a running `mihomo.exe`), Chromium/Electron/WinINet may hold a cached "bad proxy"
+    /// entry for several minutes unless `ProxyEnable` actually transitions `0 -> 1` with
+    /// `INTERNET_OPTION_SETTINGS_CHANGED`. Bouncing `false -> true` flushes that cache cleanly.
+    pub fn reassert(&mut self, port: u16, bypass: &str) -> Result<(), String> {
+        if port == 0 {
+            return Err("Invalid mixed proxy port: 0".to_owned());
+        }
+        if self.original_snapshot.is_none() {
+            let mut snap = native_get_system_proxy();
+            if snap.enabled && is_loopback_proxy_server(&snap.server, port) {
+                snap.enabled = false;
+                snap.server.clear();
+                snap.bypass.clear();
+            }
+            self.original_snapshot = Some(snap);
+        }
+        let live = native_get_system_proxy();
+        if live.enabled && is_loopback_proxy_server(&live.server, port) {
+            let _ = native_set_system_proxy(false, "", "");
+            std::thread::sleep(Duration::from_millis(20));
         }
         let server = format!("127.0.0.1:{port}");
         native_set_system_proxy(true, &server, bypass)?;

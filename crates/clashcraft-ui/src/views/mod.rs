@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use clashcraft_core::{LogLevel, ProfileStore, ProxyMode};
 use egui::{
-    Align, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
+    Align, Align2, Color32, Context, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order,
+    Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
 };
 use parking_lot::Mutex;
 
@@ -25,9 +25,9 @@ use crate::session::{
     RulesSubTab, ToastNotice, ToastTone, UPDATE_INTERVAL_HOURS, UPDATE_INTERVAL_KEYS,
 };
 use crate::swift_kit::{
-    MacMenuEntry, MacMenuOutcome, SwiftButtonStyle, paint_swift_spinner, show_macos_context_menu,
-    show_macos_modal_sheet, swift_button, swift_icon_btn, swift_popup_picker, swift_search_field,
-    swift_segmented, swift_text_field,
+    MacMenuEntry, MacMenuOutcome, SwiftButtonStyle, macos_popover_shadow, paint_swift_spinner,
+    show_macos_context_menu, show_macos_modal_sheet, swift_button, swift_icon_btn,
+    swift_popup_picker, swift_search_field, swift_segmented, swift_text_field,
 };
 use crate::xcode_theme::XcodeTheme;
 
@@ -166,11 +166,7 @@ pub fn show_clashcraft_workbench(
     theme: &XcodeTheme,
 ) -> WorkbenchShellOut {
     poll_async_file_pick(ctx, host);
-    toasts.extend(host.take_notifications());
-    toasts.retain(|t| t.created_at.elapsed().as_secs_f32() < 3.2);
-    if !toasts.is_empty() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
-    }
+    merge_toasts(toasts, host.take_notifications());
 
     let mut out = WorkbenchShellOut::default();
     let full = ui.max_rect();
@@ -237,9 +233,16 @@ pub fn show_clashcraft_workbench(
         render_edit_rule_modal(ctx, canvas_rect, host, theme);
     }
 
-    // 5. Subtle toast notifications
+    // 5. Unified centered bottom-pill macOS toast notifications
     if !toasts.is_empty() {
-        render_toasts(ctx, full, toasts, theme);
+        let bottom_inset = if host.active_view == ClashViewTab::Connections
+            && host.selected_connection_id.is_some()
+        {
+            54.0
+        } else {
+            20.0
+        };
+        render_toasts(ctx, canvas_rect, bottom_inset, toasts, theme);
     }
 
     if frameless {
@@ -1553,38 +1556,164 @@ fn render_edit_rule_modal(
     }
 }
 
-fn render_toasts(ctx: &Context, bounds: Rect, toasts: &[ToastNotice], theme: &XcodeTheme) {
-    let mut y = bounds.max.y - 16.0;
-    for (idx, toast) in toasts.iter().rev().take(3).enumerate() {
-        let id = Id::NULL.with(("cc_toast", idx));
-        let dot_col = match toast.tone {
-            ToastTone::Info => theme.accent,
-            ToastTone::Success => theme.green,
-            ToastTone::Error => theme.red,
-        };
-        let resp = egui::Area::new(id)
-            .order(Order::Tooltip)
-            .fade_in(false)
-            .fixed_pos(Pos2::new(bounds.max.x - 280.0, y - 34.0))
-            .show(ctx, |ui| {
-                Frame::NONE
-                    .fill(theme.popover_bg)
-                    .stroke(Stroke::new(1.0, theme.popover_border))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.set_max_width(256.0);
-                        ui.horizontal(|ui| {
-                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 3.2, dot_col);
-                            ui.label(
-                                egui::RichText::new(&toast.message)
-                                    .font(ui_font(12.0))
-                                    .color(theme.label),
-                            );
-                        });
-                    });
-            });
-        y -= resp.response.rect.height() + 6.0;
+const TOAST_FADE_IN_SECS: f32 = 0.14;
+const TOAST_FADE_OUT_SECS: f32 = 0.22;
+const TOAST_MAX_VISIBLE: usize = 2;
+const TOAST_MAX_WIDTH: f32 = 360.0;
+
+fn merge_toasts(toasts: &mut Vec<ToastNotice>, incoming: Vec<ToastNotice>) {
+    for item in incoming {
+        if let Some(k) = item.key {
+            toasts.retain(|t| t.key != Some(k));
+        } else {
+            toasts.retain(|t| t.key.is_some() || t.message != item.message);
+        }
+        toasts.push(item);
+    }
+    toasts.retain(|t| t.created_at.elapsed().as_secs_f32() < t.duration_secs);
+}
+
+fn render_toasts(
+    ctx: &Context,
+    canvas_rect: Rect,
+    bottom_inset: f32,
+    toasts: &mut Vec<ToastNotice>,
+    theme: &XcodeTheme,
+) {
+    let visible_indices: Vec<usize> = (0..toasts.len()).rev().take(TOAST_MAX_VISIBLE).collect();
+    let mut y = canvas_rect.max.y - bottom_inset;
+    let mut dismiss_idx: Option<usize> = None;
+    let mut animating = false;
+
+    for (slot, &orig_idx) in visible_indices.iter().enumerate() {
+        let toast = &toasts[orig_idx];
+        let elapsed = toast.created_at.elapsed().as_secs_f32();
+        let remaining = (toast.duration_secs - elapsed).max(0.0);
+        let fade_in = (elapsed / TOAST_FADE_IN_SECS).clamp(0.0, 1.0);
+        let fade_out = (remaining / TOAST_FADE_OUT_SECS).clamp(0.0, 1.0);
+        let alpha = fade_in.min(fade_out);
+        if elapsed < TOAST_FADE_IN_SECS + 0.02 || remaining < TOAST_FADE_OUT_SECS + 0.02 {
+            animating = true;
+        }
+        let slide_y = 4.0 * (1.0 - fade_in);
+        let anchor = Pos2::new(canvas_rect.center().x, y + slide_y);
+        let (height, clicked) = render_single_toast(ctx, slot, anchor, toast, alpha, theme);
+        if clicked {
+            dismiss_idx = Some(orig_idx);
+        }
+        y -= height + 8.0;
+    }
+
+    if let Some(idx) = dismiss_idx
+        && idx < toasts.len()
+    {
+        toasts.remove(idx);
+        ctx.request_repaint();
+    } else if !toasts.is_empty() {
+        let delay_ms = if animating { 16 } else { 100 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(delay_ms));
+    }
+}
+
+fn render_single_toast(
+    ctx: &Context,
+    slot: usize,
+    anchor: Pos2,
+    toast: &ToastNotice,
+    alpha: f32,
+    theme: &XcodeTheme,
+) -> (f32, bool) {
+    let is_error = toast.tone == ToastTone::Error;
+    let id = Id::NULL.with(("cc_toast_v2", slot));
+    let mut shadow = macos_popover_shadow(theme.is_dark);
+    shadow.color = shadow.color.gamma_multiply(alpha);
+    let mut clicked = false;
+
+    let resp = egui::Area::new(id)
+        .order(Order::Tooltip)
+        .fade_in(false)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(anchor)
+        .show(ctx, |ui| {
+            let frame_out = Frame::NONE
+                .fill(theme.popover_bg.gamma_multiply(alpha))
+                .stroke(Stroke::new(1.0, theme.popover_border.gamma_multiply(alpha)))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(shadow)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    let close_slot = if is_error { 20.0 } else { 0.0 };
+                    let text_max_w = (TOAST_MAX_WIDTH - 24.0 - 14.0 - 8.0 - close_slot).max(80.0);
+                    let text_col = theme.label.gamma_multiply(alpha);
+                    let galley = ui.painter().layout(
+                        toast.message.clone(),
+                        ui_font(12.0),
+                        text_col,
+                        text_max_w,
+                    );
+                    let g_size = galley.size();
+                    let row_h = g_size.y.max(16.0);
+                    let total_w = 14.0 + 8.0 + g_size.x + close_slot;
+                    let (r, inner_resp) = ui.allocate_exact_size(
+                        Vec2::new(total_w, row_h),
+                        Sense::click(),
+                    );
+                    let inner_resp = inner_resp.on_hover_cursor(CursorIcon::PointingHand);
+                    paint_toast_leading_icon(ui, Pos2::new(r.min.x + 7.0, r.center().y), toast.tone, alpha, theme);
+                    let text_x = r.min.x + 22.0;
+                    if galley.rows.len() <= 1 {
+                        paint_centered_galley(ui.painter(), text_x, r.center().y, galley, text_col);
+                    } else {
+                        ui.painter().galley(
+                            Pos2::new(text_x, r.center().y - g_size.y * 0.5),
+                            galley,
+                            text_col,
+                        );
+                    }
+                    if is_error {
+                        let x_col = if inner_resp.hovered() {
+                            theme.label
+                        } else {
+                            theme.tertiary_label
+                        }
+                        .gamma_multiply(alpha);
+                        let xr = Rect::from_center_size(
+                            Pos2::new(r.max.x - 6.0, r.center().y),
+                            Vec2::splat(11.0),
+                        );
+                        paint_sf_icon(ui.painter(), xr, SfIcon::Xmark, x_col);
+                    }
+                    inner_resp.clicked()
+                });
+            let hit = ui
+                .interact(frame_out.response.rect, id.with("hit"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if frame_out.inner || hit.clicked() {
+                clicked = true;
+            }
+        });
+
+    (resp.response.rect.height(), clicked)
+}
+
+fn paint_toast_leading_icon(
+    ui: &Ui,
+    center: Pos2,
+    tone: ToastTone,
+    alpha: f32,
+    theme: &XcodeTheme,
+) {
+    let icon_rect = Rect::from_center_size(center, Vec2::splat(12.0));
+    match tone {
+        ToastTone::Success => {
+            paint_sf_icon(ui.painter(), icon_rect, SfIcon::Checkmark, theme.green.gamma_multiply(alpha));
+        }
+        ToastTone::Error => {
+            paint_sf_icon(ui.painter(), icon_rect, SfIcon::Xmark, theme.red.gamma_multiply(alpha));
+        }
+        ToastTone::Info => {
+            ui.painter()
+                .circle_filled(center, 3.0, theme.accent.gamma_multiply(alpha));
+        }
     }
 }
