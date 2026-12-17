@@ -122,6 +122,9 @@ pub struct ClashSettings {
     #[serde(default = "default_system_str")]
     pub appearance_mode: String,
     pub sidebar_collapsed: bool,
+    /// Sidebar display state: `0` = Expanded (`196px`), `1` = Icon Rail (`64px`), `2` = Hidden (`0px`).
+    #[serde(default)]
+    pub sidebar_mode: u8,
     /// User-defined routing rules prepended at highest priority (survives subscription updates).
     #[serde(default)]
     pub custom_rules: Vec<CustomRule>,
@@ -163,6 +166,7 @@ impl Default for ClashSettings {
             language: default_system_str(),
             appearance_mode: default_system_str(),
             sidebar_collapsed: false,
+            sidebar_mode: 0,
             custom_rules: Vec::new(),
             yaml_override: String::new(),
             auto_close_old_connections: true,

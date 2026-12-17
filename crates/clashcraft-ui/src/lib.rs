@@ -25,7 +25,7 @@ use egui::{
     ViewportCommand,
 };
 
-use fonts::ensure_fonts_installed;
+use fonts::{apply_crisp_text_options, ensure_fonts_installed};
 use i18n::is_zh;
 use icons::decode_embedded_app_icon;
 use session::{ClashPanelHost, ToastNotice};
@@ -311,6 +311,7 @@ impl eframe::App for ClashCraftEframeApp {
         if ctx.theme() != want_theme {
             ctx.set_theme(want_theme);
         }
+        apply_crisp_text_options(&ctx, is_dark);
         let theme = XcodeTheme::new(is_dark);
 
         let mut shell_out = views::WorkbenchShellOut::default();

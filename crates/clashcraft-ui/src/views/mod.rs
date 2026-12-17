@@ -31,11 +31,14 @@ use crate::swift_kit::{
 };
 use crate::xcode_theme::XcodeTheme;
 
-pub const SIDEBAR_WIDTH: f32 = 176.0;
+pub const SIDEBAR_EXPANDED_W: f32 = 196.0;
+pub const SIDEBAR_RAIL_W: f32 = 64.0;
+pub const SIDEBAR_WIDTH: f32 = SIDEBAR_EXPANDED_W;
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const PROXY_GROUP_LIST_WIDTH: f32 = 188.0;
 const WIN_CTRLS_WIDTH: f32 = 114.0;
 const PICKER_STATE_KEY: &str = "clashcraft_async_file_picker";
+const SIDEBAR_ANIM_KEY: &str = "clashcraft_sidebar_anim_w";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilePickTarget {
@@ -168,21 +171,38 @@ pub fn show_clashcraft_workbench(
     poll_async_file_pick(ctx, host);
     merge_toasts(toasts, host.take_notifications());
 
+    // Ctrl+B cycles sidebar: 0 (Expanded 196px) -> 1 (Icon Rail 64px) -> 2 (Hidden 0px)
+    if !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B))
+    {
+        cycle_sidebar_mode(host);
+    }
+
     let mut out = WorkbenchShellOut::default();
     let full = ui.max_rect();
     ui.painter()
         .rect_filled(full, CornerRadius::ZERO, theme.window_bg);
 
-    // 1. Left 176px Sidebar
-    let sb_rect = Rect::from_min_size(full.min, Vec2::new(SIDEBAR_WIDTH, full.height()));
-    render_sidebar(ui, sb_rect, host, frameless, theme);
-    ui.painter().line_segment(
-        [
-            Pos2::new(sb_rect.max.x - 0.5, sb_rect.min.y),
-            Pos2::new(sb_rect.max.x - 0.5, sb_rect.max.y),
-        ],
-        Stroke::new(1.0, theme.hairline),
-    );
+    // 1. Animated 3-state Left Sidebar (Expanded 196px / Icon Rail 64px / Hidden 0px)
+    let sb_mode = host.settings.sidebar_mode % 3;
+    let target_sb_w = match sb_mode {
+        1 => SIDEBAR_RAIL_W,
+        2 => 0.0,
+        _ => SIDEBAR_EXPANDED_W,
+    };
+    let anim_id = Id::NULL.with(SIDEBAR_ANIM_KEY);
+    let cur_sb_w = animate_sidebar_width(ctx, anim_id, target_sb_w);
+    let sb_rect = Rect::from_min_size(full.min, Vec2::new(cur_sb_w, full.height()));
+    if cur_sb_w > 1.5 {
+        render_sidebar(ui, sb_rect, host, frameless, theme);
+        ui.painter().line_segment(
+            [
+                Pos2::new(sb_rect.max.x - 0.5, sb_rect.min.y),
+                Pos2::new(sb_rect.max.x - 0.5, sb_rect.max.y),
+            ],
+            Stroke::new(1.0, theme.hairline),
+        );
+    }
 
     // 2. Right column: 44px Unified Page Header + Single Detail Canvas
     let detail_rect = Rect::from_min_max(Pos2::new(sb_rect.max.x, full.min.y), full.max);
@@ -269,6 +289,26 @@ fn nav_badge_spec(tab: ClashViewTab) -> (SfIcon, MacBadgeTone) {
     }
 }
 
+fn cycle_sidebar_mode(host: &mut ClashPanelHost) {
+    host.settings.sidebar_mode = (host.settings.sidebar_mode + 1) % 3;
+    host.settings.sidebar_collapsed = host.settings.sidebar_mode != 0;
+    host.save_settings();
+}
+
+fn animate_sidebar_width(ctx: &Context, id: Id, target: f32) -> f32 {
+    let dt = ctx.input(|i| i.unstable_dt).clamp(0.001, 0.05);
+    let prev = ctx.data_mut(|d| d.get_temp::<f32>(id)).unwrap_or(target);
+    let alpha = 1.0 - (-22.0 * dt).exp();
+    let next = if (prev - target).abs() < 0.35 {
+        target
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        prev + (target - prev) * alpha
+    };
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    next
+}
+
 fn render_sidebar(
     ui: &mut Ui,
     rect: Rect,
@@ -276,79 +316,166 @@ fn render_sidebar(
     frameless: bool,
     theme: &XcodeTheme,
 ) {
-    ui.painter()
-        .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
+    let w = rect.width();
+    let is_rail = w < 120.0;
+    let label_alpha = ((w - 108.0) / 56.0).clamp(0.0, 1.0);
 
-    // Top 44px brand header (logo + ClashCraft, no version badge)
-    let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TOOLBAR_HEIGHT));
-    if frameless {
-        let drag = ui.interact(
-            hdr,
-            ui.scope_id().with("cc_sb_drag"),
-            Sense::click_and_drag(),
-        );
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        if drag.double_clicked() {
-            let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!max));
-        }
-    }
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
 
-    let logo_r = Rect::from_center_size(Pos2::new(hdr.min.x + 25.0, hdr.center().y), Vec2::splat(22.0));
-    paint_app_logo(ui.painter(), logo_r);
-    let title_g = ui.painter().layout_no_wrap(
-        "ClashCraft".to_owned(),
-        ui_font_bold(14.0),
-        theme.label,
-    );
-    paint_centered_galley(ui.painter(), logo_r.max.x + 8.0, hdr.center().y, title_g, theme.label);
-
-    // 6 primary 2-char navigation rows
-    let nav_r = Rect::from_min_max(
-        Pos2::new(rect.min.x + 10.0, hdr.max.y + 8.0),
-        Pos2::new(rect.max.x - 10.0, (rect.max.y - 82.0).max(hdr.max.y + 40.0)),
-    );
-    ui.scope_builder(UiBuilder::new().max_rect(nav_r), |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for tab in ClashViewTab::PRIMARY {
-            if render_sidebar_row(ui, nav_r.width(), tab, host.active_view == tab, theme) {
-                switch_view(host, tab);
+        // Top 44px brand header (logo + title + collapse button when expanded)
+        let hdr = Rect::from_min_size(rect.min, Vec2::new(w, TOOLBAR_HEIGHT));
+        if frameless {
+            let drag = ui.interact(
+                hdr,
+                ui.scope_id().with("cc_sb_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            if drag.double_clicked() {
+                let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!max));
             }
         }
-    });
 
-    // Bottom footer: Settings + clickable 127.0.0.1:port endpoint
-    let port_r = Rect::from_min_max(
-        Pos2::new(rect.min.x + 12.0, rect.max.y - 36.0),
-        Pos2::new(rect.max.x - 12.0, rect.max.y - 10.0),
-    );
-    let settings_r = Rect::from_min_max(
-        Pos2::new(rect.min.x + 10.0, port_r.min.y - 38.0),
-        Pos2::new(rect.max.x - 10.0, port_r.min.y - 6.0),
-    );
-    ui.scope_builder(UiBuilder::new().max_rect(settings_r), |ui| {
-        if render_sidebar_row(
-            ui,
-            settings_r.width(),
-            ClashViewTab::Settings,
-            host.active_view == ClashViewTab::Settings,
-            theme,
-        ) {
-            switch_view(host, ClashViewTab::Settings);
+        if is_rail {
+            let logo_r = Rect::from_center_size(hdr.center(), Vec2::splat(26.0));
+            paint_app_logo(ui.painter(), logo_r);
+        } else {
+            let logo_r = Rect::from_center_size(
+                Pos2::new(hdr.min.x + 26.0, hdr.center().y),
+                Vec2::splat(24.0),
+            );
+            paint_app_logo(ui.painter(), logo_r);
+            if label_alpha > 0.05 {
+                let tcol = theme.label.gamma_multiply(label_alpha);
+                let title_g = ui.painter().layout_no_wrap(
+                    "ClashCraft".to_owned(),
+                    ui_font_bold(14.5),
+                    tcol,
+                );
+                paint_centered_galley(ui.painter(), logo_r.max.x + 9.0, hdr.center().y, title_g, tcol);
+            }
+            if w >= 164.0 {
+                let btn_r = Rect::from_center_size(
+                    Pos2::new(hdr.max.x - 20.0, hdr.center().y),
+                    Vec2::splat(26.0),
+                );
+                let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
+                if swift_icon_btn(
+                    &mut child,
+                    "sb_collapse_btn",
+                    SfIcon::SidebarLeft,
+                    false,
+                    false,
+                    true,
+                    theme,
+                ) {
+                    cycle_sidebar_mode(host);
+                }
+            }
         }
-    });
 
-    // Port endpoint button (opens 4-item terminal proxy copy menu above)
-    let port_resp = ui
+        // 6 primary navigation rows
+        let nav_pad_x = if is_rail { 0.0 } else { 10.0 };
+        let nav_r = Rect::from_min_max(
+            Pos2::new(rect.min.x + nav_pad_x, hdr.max.y + 8.0),
+            Pos2::new(
+                rect.max.x - nav_pad_x,
+                (rect.max.y - 92.0).max(hdr.max.y + 44.0),
+            ),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(nav_r), |ui| {
+            ui.spacing_mut().item_spacing.y = if is_rail { 4.0 } else { 3.0 };
+            for tab in ClashViewTab::PRIMARY {
+                let clicked = if is_rail {
+                    render_sidebar_rail_row(ui, w, tab, host.active_view == tab, theme)
+                } else {
+                    render_sidebar_row(
+                        ui,
+                        nav_r.width(),
+                        tab,
+                        host.active_view == tab,
+                        label_alpha,
+                        theme,
+                    )
+                };
+                if clicked {
+                    switch_view(host, tab);
+                }
+            }
+        });
+
+        // Bottom footer: Settings + clickable 127.0.0.1:port endpoint
+        let port_h = 28.0;
+        let port_r = if is_rail {
+            Rect::from_center_size(
+                Pos2::new(rect.center().x, rect.max.y - 22.0),
+                Vec2::splat(30.0),
+            )
+        } else {
+            Rect::from_min_max(
+                Pos2::new(rect.min.x + 12.0, rect.max.y - 10.0 - port_h),
+                Pos2::new(rect.max.x - 12.0, rect.max.y - 10.0),
+            )
+        };
+        let set_h = if is_rail { 42.0 } else { 40.0 };
+        let settings_r = Rect::from_min_max(
+            Pos2::new(rect.min.x + nav_pad_x, port_r.min.y - set_h - 6.0),
+            Pos2::new(rect.max.x - nav_pad_x, port_r.min.y - 6.0),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(settings_r), |ui| {
+            let clicked = if is_rail {
+                render_sidebar_rail_row(
+                    ui,
+                    w,
+                    ClashViewTab::Settings,
+                    host.active_view == ClashViewTab::Settings,
+                    theme,
+                )
+            } else {
+                render_sidebar_row(
+                    ui,
+                    settings_r.width(),
+                    ClashViewTab::Settings,
+                    host.active_view == ClashViewTab::Settings,
+                    label_alpha,
+                    theme,
+                )
+            };
+            if clicked {
+                switch_view(host, ClashViewTab::Settings);
+            }
+        });
+
+        render_sidebar_port_button(ui, port_r, host, is_rail, label_alpha, theme);
+    });
+}
+
+fn render_sidebar_port_button(
+    ui: &mut Ui,
+    port_r: Rect,
+    host: &mut ClashPanelHost,
+    is_rail: bool,
+    label_alpha: f32,
+    theme: &XcodeTheme,
+) {
+    let ep_txt = format!("127.0.0.1:{}", host.settings.mixed_port);
+    let mut port_resp = ui
         .interact(port_r, ui.scope_id().with("cc_port_btn"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    if is_rail {
+        port_resp = port_resp.on_hover_text(&ep_txt);
+    }
     let port_menu_open = matches!(host.active_menu, Some(ActiveContextMenu::PortMenu { .. }));
     if port_resp.hovered() || port_menu_open {
         ui.painter()
-            .rect_filled(port_r, CornerRadius::same(6), theme.hover_bg);
+            .rect_filled(port_r, CornerRadius::same(7), theme.hover_bg);
     }
     let sys_on = host.is_system_proxy_active();
     let tun_on = host
@@ -361,19 +488,20 @@ fn render_sidebar(
         (false, true) => theme.green,
         (false, false) => theme.tertiary_label,
     };
-    ui.painter()
-        .circle_filled(Pos2::new(port_r.min.x + 10.0, port_r.center().y), 3.2, dot_col);
-    let ep_txt = format!("127.0.0.1:{}", host.settings.mixed_port);
-    let ep_g = ui
-        .painter()
-        .layout_no_wrap(ep_txt, mono_font(11.0), theme.tertiary_label);
-    paint_centered_galley(
-        ui.painter(),
-        port_r.min.x + 19.0,
-        port_r.center().y,
-        ep_g,
-        theme.tertiary_label,
-    );
+    if is_rail {
+        ui.painter().circle_filled(port_r.center(), 4.2, dot_col);
+    } else {
+        ui.painter().circle_filled(
+            Pos2::new(port_r.min.x + 12.0, port_r.center().y),
+            3.5,
+            dot_col,
+        );
+        if label_alpha > 0.05 {
+            let tcol = theme.tertiary_label.gamma_multiply(label_alpha);
+            let ep_g = ui.painter().layout_no_wrap(ep_txt, mono_font(11.5), tcol);
+            paint_centered_galley(ui.painter(), port_r.min.x + 22.0, port_r.center().y, ep_g, tcol);
+        }
+    }
     if port_resp.clicked() {
         if port_menu_open {
             host.active_menu = None;
@@ -385,39 +513,79 @@ fn render_sidebar(
     }
 }
 
+fn sidebar_selection_pill(is_dark: bool) -> Color32 {
+    if is_dark {
+        Color32::from_rgb(0x32, 0x34, 0x3D)
+    } else {
+        Color32::from_rgb(0xDC, 0xDD, 0xE5)
+    }
+}
+
 fn render_sidebar_row(
     ui: &mut Ui,
     width: f32,
     tab: ClashViewTab,
     active: bool,
+    label_alpha: f32,
     theme: &XcodeTheme,
 ) -> bool {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(width.max(24.0), 40.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active {
-        let pill_bg = if theme.is_dark {
-            Color32::from_rgb(0x32, 0x34, 0x3D)
-        } else {
-            Color32::from_rgb(0xDC, 0xDD, 0xE5)
-        };
-        ui.painter().rect_filled(r, CornerRadius::same(7), pill_bg);
+        ui.painter()
+            .rect_filled(r, CornerRadius::same(8), sidebar_selection_pill(theme.is_dark));
     } else if resp.hovered() {
         ui.painter()
-            .rect_filled(r, CornerRadius::same(7), theme.hover_bg);
+            .rect_filled(r, CornerRadius::same(8), theme.hover_bg);
     }
     let (icon, tone) = nav_badge_spec(tab);
-    // 22.8 * (56 / 64) = 19.95px exact squircle tile + unclipped soft bottom shadow
+    // 30.0 * (56 / 64) = 26.25px crisp visual macOS squircle tile (+72% area vs 20px)
     paint_macos_nav_badge(
         ui.painter(),
-        Rect::from_center_size(Pos2::new(r.min.x + 18.0, r.center().y), Vec2::splat(22.8)),
+        Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(30.0)),
         icon,
         tone,
         theme.is_dark,
     );
-    let g = ui
-        .painter()
-        .layout_no_wrap(tr(tab.label_key()).to_owned(), ui_font(13.0), theme.label);
-    paint_centered_galley(ui.painter(), r.min.x + 37.0, r.center().y, g, theme.label);
+    if label_alpha > 0.05 {
+        let tcol = theme.label.gamma_multiply(label_alpha);
+        let g = ui
+            .painter()
+            .layout_no_wrap(tr(tab.label_key()).to_owned(), ui_font(13.5), tcol);
+        paint_centered_galley(ui.painter(), r.min.x + 46.0, r.center().y, g, tcol);
+    }
+    resp.clicked()
+}
+
+fn render_sidebar_rail_row(
+    ui: &mut Ui,
+    rail_width: f32,
+    tab: ClashViewTab,
+    active: bool,
+    theme: &XcodeTheme,
+) -> bool {
+    let (band, _) = ui.allocate_exact_size(Vec2::new(rail_width.max(12.0), 42.0), Sense::hover());
+    let pill = Rect::from_center_size(band.center(), Vec2::splat(42.0));
+    let resp = ui
+        .interact(pill, ui.scope_id().with(("sb_rail", tab)), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tr(tab.label_key()));
+    if active {
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(10), sidebar_selection_pill(theme.is_dark));
+    } else if resp.hovered() {
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(10), theme.hover_bg);
+    }
+    let (icon, tone) = nav_badge_spec(tab);
+    // 32.0 * (56 / 64) = 28.0px crisp visual macOS squircle tile in icon-rail mode
+    paint_macos_nav_badge(
+        ui.painter(),
+        Rect::from_center_size(pill.center(), Vec2::splat(32.0)),
+        icon,
+        tone,
+        theme.is_dark,
+    );
     resp.clicked()
 }
 
@@ -470,7 +638,28 @@ fn render_page_header(
         }
     }
 
-    // Left slot
+    // Left slot (shows sidebar restore/cycle button when sidebar is Rail or Hidden)
+    let show_hdr_toggle = !host.settings.sidebar_mode.is_multiple_of(3);
+    let toggle_offset = if show_hdr_toggle { 34.0 } else { 0.0 };
+    if show_hdr_toggle {
+        let btn_r = Rect::from_center_size(
+            Pos2::new(rect.min.x + 24.0, rect.center().y),
+            Vec2::splat(28.0),
+        );
+        let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
+        if swift_icon_btn(
+            &mut child,
+            "hdr_sb_toggle",
+            SfIcon::SidebarLeft,
+            false,
+            false,
+            true,
+            theme,
+        ) {
+            cycle_sidebar_mode(host);
+        }
+    }
+
     match host.active_view {
         ClashViewTab::Overview
         | ClashViewTab::Profiles
@@ -478,18 +667,24 @@ fn render_page_header(
         | ClashViewTab::Settings => {
             let tg = ui.painter().layout_no_wrap(
                 tr(host.active_view.label_key()).to_owned(),
-                ui_font_bold(14.5),
+                ui_font_bold(15.5),
                 theme.label,
             );
-            paint_centered_galley(ui.painter(), rect.min.x + 20.0, rect.center().y, tg, theme.label);
+            paint_centered_galley(
+                ui.painter(),
+                rect.min.x + 20.0 + toggle_offset,
+                rect.center().y,
+                tg,
+                theme.label,
+            );
         }
         ClashViewTab::Proxies => {
-            // [规则 | 全局 | 直连] segmented aligned above 188px group list
+            // [规则 | 全局 | 直连] segmented aligned above group list (shifted when toggle visible)
             let mode_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 12.0, rect.min.y),
+                Pos2::new(rect.min.x + 12.0 + toggle_offset, rect.min.y),
                 Vec2::new(PROXY_GROUP_LIST_WIDTH - 24.0, rect.height()),
             );
-            let mut mode_end_x = rect.min.x + PROXY_GROUP_LIST_WIDTH;
+            let mut mode_end_x = rect.min.x + PROXY_GROUP_LIST_WIDTH + toggle_offset;
             ui.scope_builder(UiBuilder::new().max_rect(mode_r), |ui| {
                 let inner = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let labels = [tr("Rule"), tr("Global"), tr("Direct")];
@@ -522,7 +717,7 @@ fn render_page_header(
         }
         ClashViewTab::Rules => {
             let seg_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 18.0, rect.min.y),
+                Pos2::new(rect.min.x + 18.0 + toggle_offset, rect.min.y),
                 Vec2::new(220.0, rect.height()),
             );
             ui.scope_builder(UiBuilder::new().max_rect(seg_r), |ui| {
@@ -547,7 +742,7 @@ fn render_page_header(
         }
         ClashViewTab::Logs => {
             let seg_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 18.0, rect.min.y),
+                Pos2::new(rect.min.x + 18.0 + toggle_offset, rect.min.y),
                 Vec2::new(280.0, rect.height()),
             );
             ui.scope_builder(UiBuilder::new().max_rect(seg_r), |ui| {

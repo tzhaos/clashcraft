@@ -3,11 +3,58 @@
 
 use std::sync::Arc;
 
-use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily, LayoutJob, TextWrapping};
-use egui::{Color32, Context, FontData, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, TextFormat};
+use egui::epaint::text::{
+    FontInsert, FontPriority, HintingTarget, InsertFontFamily, LayoutJob, SmoothHinting,
+    TextWrapping,
+};
+use egui::epaint::FontColorTransferFunction;
+use egui::{
+    Color32, Context, FontData, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, TextFormat,
+};
 
-const FONTS_INSTALLED_KEY: &str = "clashcraft_fonts_installed_v3";
+const FONTS_INSTALLED_KEY: &str = "clashcraft_fonts_installed_v4";
 const SEMIBOLD_FAMILY: &str = "semibold";
+
+const fn sharp_hinting_target() -> HintingTarget {
+    // Disables `symmetric_rendering` (which widens TrueType stems in `msyh.ttc`/`msyhbd.ttc`) and
+    // `preserve_linear_metrics` (which disables horizontal grid-fitting on low-DPI 96 DPI screens).
+    HintingTarget::Smooth(SmoothHinting {
+        light: false,
+        symmetric_rendering: false,
+        preserve_linear_metrics: false,
+    })
+}
+
+/// Configures `epaint::TextOptions` for razor-sharp text on both low-DPI (96 DPI / 1.0×) and HiDPI
+/// monitors. Only mutates the style when a field actually changes to avoid rebuilding the atlas.
+pub fn apply_crisp_text_options(ctx: &Context, is_dark: bool) {
+    let ppp = ctx.pixels_per_point().clamp(1.0, 4.0);
+    let low_dpi = ppp <= 1.25;
+    let want_subpixel = !low_dpi;
+    let want_transfer = if is_dark {
+        FontColorTransferFunction::DARK_MODE_DEFAULT
+    } else if low_dpi {
+        FontColorTransferFunction::Gamma(1.32)
+    } else {
+        FontColorTransferFunction::LIGHT_MODE_DEFAULT
+    };
+    let egui_theme = if is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    let cur = ctx.style_of(egui_theme);
+    let needs_update = !cur.visuals.text_options.font_hinting
+        || cur.visuals.text_options.subpixel_binning != want_subpixel
+        || cur.visuals.text_options.color_transfer_function != want_transfer;
+    if needs_update {
+        ctx.style_mut_of(egui_theme, |s| {
+            s.visuals.text_options.font_hinting = true;
+            s.visuals.text_options.subpixel_binning = want_subpixel;
+            s.visuals.text_options.color_transfer_function = want_transfer;
+        });
+    }
+}
 
 /// Installs Windows 11 `Segoe UI Variable` + `Microsoft YaHei UI` (`msyh.ttc` face 1),
 /// a true `semibold` family (`seguisb.ttf` + `msyhbd.ttc` face 1), `Cascadia Mono`,
@@ -25,11 +72,12 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         .join("Fonts");
     let sb_fam = FontFamily::Name(Arc::from(SEMIBOLD_FAMILY));
 
-    // 1. Primary Latin UI font (`SegUIVar.ttf` or `segoeui.ttf`) with crisp hinting
-    for latin in ["SegUIVar.ttf", "segoeui.ttf"] {
+    // 1. Primary static Latin UI font (`segoeui.ttf`) — avoids un-instanced variable `SegUIVar.ttf`
+    for latin in ["segoeui.ttf", "SegUIVar.ttf"] {
         if let Ok(bytes) = std::fs::read(win_fonts.join(latin)) {
             let mut data = FontData::from_owned(bytes);
             data.tweak.hinting = Some(true);
+            data.tweak.hinting_target = sharp_hinting_target();
             ctx.add_font(FontInsert::new(
                 "clashcraft_ui_latin",
                 data,
@@ -47,6 +95,7 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         if let Ok(bytes) = std::fs::read(win_fonts.join(latin_sb)) {
             let mut data = FontData::from_owned(bytes);
             data.tweak.hinting = Some(true);
+            data.tweak.hinting_target = sharp_hinting_target();
             ctx.add_font(FontInsert::new(
                 "clashcraft_ui_latin_sb",
                 data,
@@ -67,6 +116,7 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         data.tweak = egui::FontTweak {
             scale: 1.0,
             hinting: Some(true),
+            hinting_target: sharp_hinting_target(),
             ..Default::default()
         };
         data.tweak.set_baseline_fallback(true);
@@ -87,6 +137,7 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         data.tweak = egui::FontTweak {
             scale: 1.0,
             hinting: Some(true),
+            hinting_target: sharp_hinting_target(),
             ..Default::default()
         };
         data.tweak.set_baseline_fallback(true);
@@ -115,6 +166,7 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         if let Ok(bytes) = std::fs::read(win_fonts.join(mono)) {
             let mut data = FontData::from_owned(bytes);
             data.tweak.hinting = Some(true);
+            data.tweak.hinting_target = sharp_hinting_target();
             ctx.add_font(FontInsert::new(
                 "clashcraft_mono",
                 data,
@@ -249,7 +301,13 @@ pub fn layout_ellipsis(
     painter.layout_job(job)
 }
 
-/// Paints `galley` left-aligned at `left_x` and optically centered on `center_y`.
+fn snap_px(v: f32, ppp: f32) -> f32 {
+    let ppp = ppp.clamp(1.0, 4.0);
+    (v * ppp).round() / ppp
+}
+
+/// Paints `galley` left-aligned at `left_x` and optically centered on `center_y`, snapped to
+/// exact physical pixels at every DPI scale.
 pub fn paint_centered_galley(
     painter: &Painter,
     left_x: f32,
@@ -257,21 +315,23 @@ pub fn paint_centered_galley(
     galley: Arc<Galley>,
     fallback_color: Color32,
 ) {
+    let ppp = painter.ctx().pixels_per_point();
     let cy = font_optical_center_y(painter, &galley);
-    let pos = Pos2::new(left_x.round(), (center_y - cy).round());
+    let pos = Pos2::new(snap_px(left_x, ppp), snap_px(center_y - cy, ppp));
     painter.galley(pos, galley, fallback_color);
 }
 
-/// Paints `galley` horizontally & optically centered inside `rect`.
+/// Paints `galley` horizontally & optically centered inside `rect`, snapped to physical pixels.
 pub fn paint_galley_in_rect(
     painter: &Painter,
     rect: Rect,
     galley: Arc<Galley>,
     fallback_color: Color32,
 ) {
+    let ppp = painter.ctx().pixels_per_point();
     let cy = font_optical_center_y(painter, &galley);
-    let x = (rect.center().x - galley.size().x * 0.5).round();
-    let y = (rect.center().y - cy).round();
+    let x = snap_px(rect.center().x - galley.size().x * 0.5, ppp);
+    let y = snap_px(rect.center().y - cy, ppp);
     painter.galley(Pos2::new(x, y), galley, fallback_color);
 }
 

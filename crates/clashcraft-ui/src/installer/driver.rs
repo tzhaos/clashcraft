@@ -25,7 +25,7 @@ use super::payload::{
     deploy_verified_exe_to_dir, normalize_install_target_dir, resolve_setup_payload,
 };
 use super::{InstallerAction, show_installer_view};
-use crate::fonts::ensure_fonts_installed;
+use crate::fonts::{apply_crisp_text_options, ensure_fonts_installed};
 use crate::icons::decode_embedded_app_icon;
 use crate::xcode_theme::XcodeTheme;
 
@@ -887,6 +887,7 @@ impl eframe::App for SetupEframeApp {
         ensure_fonts_installed(&ctx);
         self.session.poll();
         let is_dark = ctx.theme() == egui::Theme::Dark;
+        apply_crisp_text_options(&ctx, is_dark);
         let theme = XcodeTheme::new(is_dark);
 
         let mut action = InstallerAction::None;
