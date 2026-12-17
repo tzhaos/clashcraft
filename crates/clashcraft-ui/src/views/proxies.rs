@@ -4,9 +4,10 @@
 
 use egui::{CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 
-use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, sanitize_display_name, ui_font, ui_font_bold};
+use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, sanitize_display_name, ui_font};
 use crate::i18n::tr;
 use crate::session::{ActiveContextMenu, ClashPanelHost, ProxySortMode};
+use crate::swift_kit::paint_swift_spinner;
 use crate::views::PROXY_GROUP_LIST_WIDTH;
 use crate::xcode_theme::XcodeTheme;
 
@@ -131,7 +132,7 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                         let ng = layout_ellipsis(
                             p,
                             sanitize_display_name(&grp.name),
-                            if is_sel { ui_font_bold(12.5) } else { ui_font(12.5) },
+                            ui_font(12.5),
                             theme.label,
                             top_max_w,
                         );
@@ -289,7 +290,9 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                                     let delay = info.and_then(|n| n.delay_ms);
                                     let proto = info.map_or("", |n| n.node_type.as_str());
                                     let failed = host.failed_delay_nodes.contains(name);
-                                    let testing = host.testing_nodes.contains(name);
+                                    let testing = host.testing_nodes.contains(name)
+                                        || host.testing_group.as_deref()
+                                            == Some(group_name.as_str());
 
                                     let (cr, resp) = ui.allocate_exact_size(
                                         Vec2::new(card_w, card_h),
@@ -310,27 +313,31 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                                     };
                                     p.rect(cr, CornerRadius::same(8), bg, stroke, StrokeKind::Inside);
 
-                                    // Latency text (top-right)
-                                    let (d_txt, d_col) = if testing {
-                                        ("…".to_owned(), theme.tertiary_label)
-                                    } else if failed {
-                                        (tr("Timeout").to_owned(), theme.tertiary_label)
-                                    } else if let Some(ms) = delay {
-                                        (format!("{ms} ms"), theme.latency_text_color(Some(ms), false))
-                                    } else {
-                                        (String::new(), theme.tertiary_label)
-                                    };
+                                    // Latency text or animated spinner (top-right)
                                     let mut dw = 0.0;
-                                    if !d_txt.is_empty() {
-                                        let dg = p.layout_no_wrap(d_txt, mono_font(11.0), d_col);
-                                        dw = dg.size().x + 8.0;
-                                        paint_centered_galley(
-                                            p,
-                                            cr.max.x - 12.0 - dg.size().x,
-                                            cr.min.y + 18.0,
-                                            dg,
-                                            d_col,
-                                        );
+                                    if testing {
+                                        let sc = Pos2::new(cr.max.x - 18.0, cr.min.y + 18.0);
+                                        paint_swift_spinner(ui, p, sc, 5.2, theme.accent);
+                                        dw = 20.0;
+                                    } else {
+                                        let (d_txt, d_col) = if failed {
+                                            (tr("Timeout").to_owned(), theme.tertiary_label)
+                                        } else if let Some(ms) = delay {
+                                            (format!("{ms} ms"), theme.latency_text_color(Some(ms), false))
+                                        } else {
+                                            (String::new(), theme.tertiary_label)
+                                        };
+                                        if !d_txt.is_empty() {
+                                            let dg = p.layout_no_wrap(d_txt, mono_font(11.0), d_col);
+                                            dw = dg.size().x + 8.0;
+                                            paint_centered_galley(
+                                                p,
+                                                cr.max.x - 12.0 - dg.size().x,
+                                                cr.min.y + 18.0,
+                                                dg,
+                                                d_col,
+                                            );
+                                        }
                                     }
 
                                     // Node name (top-left, sanitized & ellipsis-truncated)
@@ -338,7 +345,7 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                                     let ng = layout_ellipsis(
                                         p,
                                         sanitize_display_name(name),
-                                        if is_active { ui_font_bold(12.5) } else { ui_font(12.5) },
+                                        ui_font(12.5),
                                         theme.label,
                                         name_max_w,
                                     );

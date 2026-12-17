@@ -137,6 +137,9 @@ pub struct ClashSettings {
     /// Mirrors HKCU `clash://` & `mihomo://` URL protocol handler registration.
     #[serde(default)]
     pub register_clash_scheme: bool,
+    /// When `true`, renders the Subscriptions page as a responsive card grid instead of a list.
+    #[serde(default)]
+    pub profiles_grid_view: bool,
 }
 
 impl Default for ClashSettings {
@@ -165,6 +168,7 @@ impl Default for ClashSettings {
             auto_close_old_connections: true,
             hide_unavailable_nodes: false,
             register_clash_scheme: false,
+            profiles_grid_view: false,
         }
     }
 }

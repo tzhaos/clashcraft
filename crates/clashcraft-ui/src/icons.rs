@@ -49,6 +49,8 @@ pub enum SfIcon {
     MoreHorizontal,
     Pause,
     GripVertical,
+    LayoutGrid,
+    List,
 }
 
 impl SfIcon {
@@ -84,6 +86,8 @@ impl SfIcon {
         Self::MoreHorizontal,
         Self::Pause,
         Self::GripVertical,
+        Self::LayoutGrid,
+        Self::List,
     ];
 
     #[must_use]
@@ -119,6 +123,8 @@ impl SfIcon {
             Self::MoreHorizontal => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="4.8" cy="10" r="1.45" fill="#FFFFFF"/><circle cx="10" cy="10" r="1.45" fill="#FFFFFF"/><circle cx="15.2" cy="10" r="1.45" fill="#FFFFFF"/></svg>"##,
             Self::Pause => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="5.4" y="4.2" width="3.0" height="11.6" rx="1.0" fill="#FFFFFF"/><rect x="11.6" y="4.2" width="3.0" height="11.6" rx="1.0" fill="#FFFFFF"/></svg>"##,
             Self::GripVertical => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="7.6" cy="5.6" r="1.15" fill="#FFFFFF"/><circle cx="12.4" cy="5.6" r="1.15" fill="#FFFFFF"/><circle cx="7.6" cy="10" r="1.15" fill="#FFFFFF"/><circle cx="12.4" cy="10" r="1.15" fill="#FFFFFF"/><circle cx="7.6" cy="14.4" r="1.15" fill="#FFFFFF"/><circle cx="12.4" cy="14.4" r="1.15" fill="#FFFFFF"/></svg>"##,
+            Self::LayoutGrid => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><rect x="3.2" y="3.2" width="5.6" height="5.6" rx="1.4" fill="none" stroke="#FFFFFF" stroke-width="1.45"/><rect x="11.2" y="3.2" width="5.6" height="5.6" rx="1.4" fill="none" stroke="#FFFFFF" stroke-width="1.45"/><rect x="3.2" y="11.2" width="5.6" height="5.6" rx="1.4" fill="none" stroke="#FFFFFF" stroke-width="1.45"/><rect x="11.2" y="11.2" width="5.6" height="5.6" rx="1.4" fill="none" stroke="#FFFFFF" stroke-width="1.45"/></svg>"##,
+            Self::List => r##"<svg width="20" height="20" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><circle cx="4.2" cy="5.5" r="1.1" fill="#FFFFFF"/><line x1="7.5" y1="5.5" x2="16.8" y2="5.5" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/><circle cx="4.2" cy="10" r="1.1" fill="#FFFFFF"/><line x1="7.5" y1="10" x2="16.8" y2="10" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/><circle cx="4.2" cy="14.5" r="1.1" fill="#FFFFFF"/><line x1="7.5" y1="14.5" x2="16.8" y2="14.5" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round"/></svg>"##,
         }
     }
 }

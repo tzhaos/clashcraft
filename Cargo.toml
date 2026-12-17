@@ -5,12 +5,14 @@ members = [
     "crates/clashcraft-tray",
     "crates/clashcraft-ui",
     "apps/clashcraft",
+    "apps/clashcraft-cli",
 ]
 default-members = [
     "crates/clashcraft-core",
     "crates/clashcraft-tray",
     "crates/clashcraft-ui",
     "apps/clashcraft",
+    "apps/clashcraft-cli",
 ]
 
 [workspace.package]

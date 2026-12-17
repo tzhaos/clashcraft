@@ -666,6 +666,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "clashcraft-cli"
+version = "1.0.0"
+dependencies = [
+ "clashcraft-core",
+ "craft-app-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "clashcraft-core"
 version = "1.0.0"
 dependencies = [

@@ -25,9 +25,9 @@ use crate::session::{
     RulesSubTab, ToastNotice, ToastTone, UPDATE_INTERVAL_HOURS, UPDATE_INTERVAL_KEYS,
 };
 use crate::swift_kit::{
-    MacMenuEntry, MacMenuOutcome, SwiftButtonStyle, show_macos_context_menu, show_macos_modal_sheet,
-    swift_button, swift_icon_btn, swift_popup_picker, swift_search_field, swift_segmented,
-    swift_text_field,
+    MacMenuEntry, MacMenuOutcome, SwiftButtonStyle, paint_swift_spinner, show_macos_context_menu,
+    show_macos_modal_sheet, swift_button, swift_icon_btn, swift_popup_picker, swift_search_field,
+    swift_segmented, swift_text_field,
 };
 use crate::xcode_theme::XcodeTheme;
 
@@ -579,13 +579,23 @@ fn render_page_header(
             match host.active_view {
                 ClashViewTab::Proxies => {
                     let testing = host.testing_group.is_some();
-                    if swift_icon_btn(
+                    if testing {
+                        let (sr, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                        ui.painter().rect(
+                            sr,
+                            CornerRadius::same(6),
+                            theme.accent_soft,
+                            Stroke::new(1.0, theme.accent),
+                            StrokeKind::Inside,
+                        );
+                        paint_swift_spinner(ui, ui.painter(), sr.center(), 6.5, theme.accent);
+                    } else if swift_icon_btn(
                         ui,
                         "hdr_test_grp",
                         SfIcon::Bolt,
                         true,
-                        testing,
-                        host.is_core_running() && !testing,
+                        false,
+                        host.is_core_running(),
                         theme,
                     ) && let Some(g) = host.primary_group()
                     {
@@ -643,6 +653,24 @@ fn render_page_header(
                         theme,
                     ) {
                         host.update_all_remote_profiles();
+                    }
+                    let grid_on = host.settings.profiles_grid_view;
+                    let view_icon = if grid_on {
+                        SfIcon::List
+                    } else {
+                        SfIcon::LayoutGrid
+                    };
+                    if swift_icon_btn(
+                        ui,
+                        "hdr_sub_view",
+                        view_icon,
+                        true,
+                        false,
+                        true,
+                        theme,
+                    ) {
+                        host.settings.profiles_grid_view = !grid_on;
+                        host.save_settings();
                     }
                 }
                 ClashViewTab::Connections => {
@@ -950,51 +978,28 @@ fn render_active_context_menu(
                 return;
             };
             let is_remote = prof.url.is_some();
-            let entries = [
-                MacMenuEntry::Item {
-                    id: 0,
-                    label: tr("Update"),
-                    trailing: None,
-                    danger: false,
-                    enabled: is_remote,
-                },
-                MacMenuEntry::Item {
-                    id: 1,
-                    label: tr("Edit..."),
-                    trailing: None,
-                    danger: false,
-                    enabled: true,
-                },
-                MacMenuEntry::Item {
-                    id: 2,
-                    label: tr("Copy Link"),
-                    trailing: None,
-                    danger: false,
-                    enabled: is_remote,
-                },
-                MacMenuEntry::Item {
-                    id: 3,
-                    label: tr("Export Config..."),
-                    trailing: None,
-                    danger: false,
-                    enabled: true,
-                },
-                MacMenuEntry::Item {
-                    id: 4,
-                    label: tr("Open Folder"),
-                    trailing: None,
-                    danger: false,
-                    enabled: true,
-                },
-                MacMenuEntry::Separator,
-                MacMenuEntry::Item {
-                    id: 5,
-                    label: tr("Delete"),
-                    trailing: None,
-                    danger: true,
-                    enabled: true,
-                },
-            ];
+            let entries: Vec<MacMenuEntry<'_>> = if is_remote {
+                vec![
+                    MacMenuEntry::Item { id: 0, label: tr("Update"), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 1, label: tr("Edit..."), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 2, label: tr("Copy Link"), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 6, label: tr("Edit File..."), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 3, label: tr("Export Config..."), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 4, label: tr("Open Folder"), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Separator,
+                    MacMenuEntry::Item { id: 5, label: tr("Delete"), trailing: None, danger: true, enabled: true },
+                ]
+            } else {
+                vec![
+                    MacMenuEntry::Item { id: 1, label: tr("Edit..."), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 6, label: tr("Edit File..."), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 7, label: tr("Reload"), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 3, label: tr("Export Config..."), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Item { id: 4, label: tr("Open Folder"), trailing: None, danger: false, enabled: true },
+                    MacMenuEntry::Separator,
+                    MacMenuEntry::Item { id: 5, label: tr("Delete"), trailing: None, danger: true, enabled: true },
+                ]
+            };
             match show_macos_context_menu(ctx, menu_id, *anchor, bounds, 152.0, &entries, theme) {
                 MacMenuOutcome::Clicked(0) => {
                     host.update_profile(prof.id);
@@ -1038,6 +1043,16 @@ fn render_active_context_menu(
                 }
                 MacMenuOutcome::Clicked(5) => {
                     host.delete_profile(&prof.id);
+                    host.active_menu = None;
+                }
+                MacMenuOutcome::Clicked(6) => {
+                    let store = ProfileStore::new(host.data_dir().to_path_buf());
+                    let yaml_path = store.profile_yaml_path(&prof.file_name);
+                    open_folder_in_explorer(&yaml_path);
+                    host.active_menu = None;
+                }
+                MacMenuOutcome::Clicked(7) => {
+                    host.reload_local_profile(&prof.id);
                     host.active_menu = None;
                 }
                 MacMenuOutcome::Closed => host.active_menu = None,
@@ -1347,8 +1362,10 @@ fn render_edit_profile_modal(
         return;
     };
     let can_save = !draft.name.trim().is_empty();
+    let is_remote = draft.is_remote;
     let mut enter_submit = false;
     let mut btn_submit = false;
+    let mut open_yaml = false;
     let mut cancel = false;
 
     let dismissed = show_macos_modal_sheet(
@@ -1392,11 +1409,24 @@ fn render_edit_profile_modal(
             if swift_button(ui, tr("Cancel"), SwiftButtonStyle::Bordered, None, 64.0, true, theme) {
                 cancel = true;
             }
+            if !is_remote {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if swift_button(ui, tr("Edit YAML File"), SwiftButtonStyle::Subtle, None, 96.0, true, theme) {
+                        open_yaml = true;
+                    }
+                });
+            }
         },
     );
     let submit = enter_submit || btn_submit;
 
-    if submit {
+    if open_yaml {
+        if let Some(prof) = host.profiles.iter().find(|p| p.id == draft.profile_id) {
+            let store = ProfileStore::new(host.data_dir().to_path_buf());
+            open_folder_in_explorer(&store.profile_yaml_path(&prof.file_name));
+        }
+        host.edit_profile_dialog = None;
+    } else if submit {
         let hours = UPDATE_INTERVAL_HOURS
             .get(draft.interval_idx)
             .copied()

@@ -477,29 +477,68 @@ fn probe_dir_writable(dir: &Path) -> bool {
 }
 
 fn gracefully_stop_running_instances(target_dir: &Path) {
-    if !target_dir.is_dir() {
-        return;
-    }
-    let self_pid = std::process::id();
-    let procs = native_enumerate_all_processes_in_dir(target_dir, self_pid);
-    let pids: Vec<u32> = procs
-        .into_iter()
-        .map(|p| p.pid)
-        .filter(|&pid| pid != self_pid)
-        .collect();
-    if pids.is_empty() {
-        return;
-    }
-    for &pid in &pids {
-        let _ = request_graceful_close_pid(pid);
-    }
-    let remaining = wait_for_pids_exit(&pids, Duration::from_millis(1600));
-    if !remaining.is_empty() {
-        for &pid in &remaining {
-            let _ = native_terminate_pid(pid);
+    // 1. Ask any running ClashCraft GUI instance (even hidden in tray or in another folder)
+    //    to exit cleanly via IPC so `shutdown_and_restore()` restores the Windows system proxy
+    //    and stops `mihomo.exe` without leaving the user offline.
+    let quit_tok = PathBuf::from("__CLASHCRAFT_QUIT__");
+    let signaled = craft_app_kit::try_forward_to_running("clashcraft", &[quit_tok]);
+    let _ = clashcraft_core::client_service_stop_core();
+    if signaled {
+        // Also post a WM_CLOSE nudge to wake a hidden (SW_HIDE) eframe message loop so it drains
+        // `__CLASHCRAFT_QUIT__` immediately and runs `shutdown_and_restore()` cleanly.
+        if target_dir.is_dir() {
+            let self_pid = std::process::id();
+            for p in native_enumerate_all_processes_in_dir(target_dir, self_pid) {
+                if p.pid != self_pid {
+                    let _ = request_graceful_close_pid(p.pid);
+                }
+            }
         }
-        let _ = wait_for_pids_exit(&remaining, Duration::from_millis(900));
+        for _ in 0..25 {
+            if !target_dir.is_dir() {
+                break;
+            }
+            let self_pid = std::process::id();
+            if native_enumerate_all_processes_in_dir(target_dir, self_pid)
+                .into_iter()
+                .all(|p| p.pid == self_pid)
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
     }
+
+    if target_dir.is_dir() {
+        let self_pid = std::process::id();
+        let pids: Vec<u32> = native_enumerate_all_processes_in_dir(target_dir, self_pid)
+            .into_iter()
+            .map(|p| p.pid)
+            .filter(|&pid| pid != self_pid)
+            .collect();
+        if !pids.is_empty() {
+            for &pid in &pids {
+                let _ = request_graceful_close_pid(pid);
+            }
+            let remaining = wait_for_pids_exit(&pids, Duration::from_millis(900));
+            if !remaining.is_empty() {
+                for &pid in &remaining {
+                    let _ = native_terminate_pid(pid);
+                }
+                let _ = wait_for_pids_exit(&remaining, Duration::from_millis(900));
+            }
+        }
+    }
+
+    // 2. Safety fuse: if a prior instance was hard-killed or crashed with WinINet proxy still
+    //    pointing at ClashCraft's loopback port, clear it immediately so Windows stays online.
+    let data_dir = default_clash_data_dir();
+    let settings = clashcraft_core::load_settings_from_dir(&data_dir);
+    let _ = clashcraft_core::clear_stale_loopback_proxy(settings.mixed_port);
+    if settings.mixed_port != 7897 {
+        let _ = clashcraft_core::clear_stale_loopback_proxy(7897);
+    }
+    let _ = clashcraft_core::clear_runtime_state(&data_dir);
 }
 
 #[derive(Clone, Copy)]

@@ -148,6 +148,21 @@ impl ClashCraftEframeApp {
             .map(craft_app_kit::SingleInstanceServer::drain_requests)
             && !batches.is_empty()
         {
+            // Handle graceful shutdown IPC from installer/CLI first — bypasses `close_to_tray`
+            // without flashing the window so WinINet system proxy is always restored cleanly.
+            let has_quit = batches.iter().any(|batch| {
+                batch
+                    .iter()
+                    .any(|p| p.to_string_lossy() == "__CLASHCRAFT_QUIT__")
+            });
+            if has_quit {
+                self.quit_requested = true;
+                self.host.shutdown_and_restore();
+                self.single_instance = None;
+                let _ = show_and_focus_main_window();
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            }
             let _ = show_and_focus_main_window();
             self.window_hidden = false;
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));

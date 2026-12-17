@@ -6,7 +6,7 @@ use std::sync::Arc;
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily, LayoutJob, TextWrapping};
 use egui::{Color32, Context, FontData, FontFamily, FontId, Galley, Id, Painter, Pos2, Rect, TextFormat};
 
-const FONTS_INSTALLED_KEY: &str = "clashcraft_fonts_installed_v2";
+const FONTS_INSTALLED_KEY: &str = "clashcraft_fonts_installed_v3";
 const SEMIBOLD_FAMILY: &str = "semibold";
 
 /// Installs Windows 11 `Segoe UI Variable` + `Microsoft YaHei UI` (`msyh.ttc` face 1),
@@ -25,12 +25,14 @@ pub fn ensure_fonts_installed(ctx: &Context) {
         .join("Fonts");
     let sb_fam = FontFamily::Name(Arc::from(SEMIBOLD_FAMILY));
 
-    // 1. Primary Latin UI font (`SegUIVar.ttf` or `segoeui.ttf`)
+    // 1. Primary Latin UI font (`SegUIVar.ttf` or `segoeui.ttf`) with crisp hinting
     for latin in ["SegUIVar.ttf", "segoeui.ttf"] {
         if let Ok(bytes) = std::fs::read(win_fonts.join(latin)) {
+            let mut data = FontData::from_owned(bytes);
+            data.tweak.hinting = Some(true);
             ctx.add_font(FontInsert::new(
                 "clashcraft_ui_latin",
-                FontData::from_owned(bytes),
+                data,
                 vec![InsertFontFamily {
                     family: FontFamily::Proportional,
                     priority: FontPriority::Highest,
@@ -43,9 +45,11 @@ pub fn ensure_fonts_installed(ctx: &Context) {
     // 2. SemiBold Latin UI font (`seguisb.ttf` or `segoeuib.ttf`)
     for latin_sb in ["seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"] {
         if let Ok(bytes) = std::fs::read(win_fonts.join(latin_sb)) {
+            let mut data = FontData::from_owned(bytes);
+            data.tweak.hinting = Some(true);
             ctx.add_font(FontInsert::new(
                 "clashcraft_ui_latin_sb",
-                FontData::from_owned(bytes),
+                data,
                 vec![InsertFontFamily {
                     family: sb_fam.clone(),
                     priority: FontPriority::Highest,
@@ -56,14 +60,16 @@ pub fn ensure_fonts_installed(ctx: &Context) {
     }
 
     // 3. Bold CJK UI fallback (`msyhbd.ttc` index 1 = Microsoft YaHei UI Bold)
+    // Native scale 1.0 + hinting + baseline alignment keeps CJK crisp and aligned with Latin.
     if let Ok(bytes) = std::fs::read(win_fonts.join("msyhbd.ttc")) {
         let mut data = FontData::from_owned(bytes);
         data.index = 1;
         data.tweak = egui::FontTweak {
-            scale: 0.96,
-            y_offset_factor: 0.0,
+            scale: 1.0,
+            hinting: Some(true),
             ..Default::default()
         };
+        data.tweak.set_baseline_fallback(true);
         ctx.add_font(FontInsert::new(
             "clashcraft_ui_cjk_sb",
             data,
@@ -75,15 +81,15 @@ pub fn ensure_fonts_installed(ctx: &Context) {
     }
 
     // 4. Crisp CJK UI fallback (`msyh.ttc` index 1 = Microsoft YaHei UI)
-    // Apply subtle FontTweak so CJK glyphs align cleanly on the Segoe UI Variable baseline.
     if let Ok(bytes) = std::fs::read(win_fonts.join("msyh.ttc")) {
         let mut data = FontData::from_owned(bytes);
         data.index = 1;
         data.tweak = egui::FontTweak {
-            scale: 0.96,
-            y_offset_factor: 0.0,
+            scale: 1.0,
+            hinting: Some(true),
             ..Default::default()
         };
+        data.tweak.set_baseline_fallback(true);
         ctx.add_font(FontInsert::new(
             "clashcraft_ui_cjk",
             data,
@@ -107,9 +113,11 @@ pub fn ensure_fonts_installed(ctx: &Context) {
     // 5. Monospace (`CascadiaMono.ttf` or `consola.ttf`)
     for mono in ["CascadiaMono.ttf", "consola.ttf"] {
         if let Ok(bytes) = std::fs::read(win_fonts.join(mono)) {
+            let mut data = FontData::from_owned(bytes);
+            data.tweak.hinting = Some(true);
             ctx.add_font(FontInsert::new(
                 "clashcraft_mono",
-                FontData::from_owned(bytes),
+                data,
                 vec![InsertFontFamily {
                     family: FontFamily::Monospace,
                     priority: FontPriority::Highest,
@@ -152,10 +160,12 @@ pub fn sanitize_display_name(raw: &str) -> String {
     for ch in raw.chars() {
         let cp = ch as u32;
         let is_unrenderable_emoji = (0x1F000..=0x1FFFF).contains(&cp)
-            || cp == 0xFE0E
-            || cp == 0xFE0F
-            || cp == 0x200D
-            || cp == 0x20E3
+            || (0x2300..=0x23FF).contains(&cp)
+            || (0x24C2..=0x25FF).contains(&cp)
+            || (0x2600..=0x27BF).contains(&cp)
+            || (0x2900..=0x2BFF).contains(&cp)
+            || (0xFE00..=0xFE0F).contains(&cp)
+            || matches!(cp, 0x200B..=0x200F | 0x20E3 | 0x3030 | 0x303D | 0x3297 | 0x3299)
             || (0xE0020..=0xE007F).contains(&cp);
         if is_unrenderable_emoji {
             if !prev_space {
@@ -267,15 +277,15 @@ pub fn paint_galley_in_rect(
 
 #[must_use]
 pub fn ui_font(size: f32) -> FontId {
-    FontId::proportional(size)
+    FontId::proportional((size + 0.5).round())
 }
 
 #[must_use]
 pub fn ui_font_bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(Arc::from(SEMIBOLD_FAMILY)))
+    FontId::new((size + 0.5).round(), FontFamily::Name(Arc::from(SEMIBOLD_FAMILY)))
 }
 
 #[must_use]
 pub fn mono_font(size: f32) -> FontId {
-    FontId::monospace(size)
+    FontId::monospace((size + 0.5).round())
 }

@@ -50,8 +50,8 @@ if (-not $SkipBuild) {
     Write-Host ">>> Building ClashCraft + ClashCraft-Setup v$Version (Release) into $TargetDir"
     Push-Location $Workspace
     try {
-        cargo build --release --bin clashcraft --bin clashcraft-setup
-        if ($LASTEXITCODE -ne 0) { throw "cargo build --release --bin clashcraft --bin clashcraft-setup failed" }
+        cargo build --release --bin clashcraft --bin clashcraft-setup --bin clashcraft-cli
+        if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
     } finally {
         Pop-Location
     }
@@ -59,8 +59,10 @@ if (-not $SkipBuild) {
 
 $GuiExe = Join-Path $TargetDir "release\clashcraft.exe"
 $SetupStubExe = Join-Path $TargetDir "release\clashcraft-setup.exe"
+$CliExe = Join-Path $TargetDir "release\clashcraft-cli.exe"
 if (-not (Test-Path $GuiExe)) { throw "Missing Release GUI binary: $GuiExe" }
 if (-not (Test-Path $SetupStubExe)) { throw "Missing Release Setup stub binary: $SetupStubExe" }
+if (-not (Test-Path $CliExe)) { throw "Missing Release CLI binary: $CliExe" }
 
 # Also place mihomo.exe + geodata alongside target\release\clashcraft.exe so running from target\release works immediately
 foreach ($ca in $CoreAssets) {
@@ -75,6 +77,7 @@ $StageDir = Join-Path $TargetDir "package-stage\ClashCraft-windows-$Arch"
 if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 Copy-Item $GuiExe (Join-Path $StageDir "clashcraft.exe")
+Copy-Item $CliExe (Join-Path $StageDir "clashcraft-cli.exe")
 foreach ($ca in $CoreAssets) {
     Copy-Item (Join-Path $CoreDir $ca) (Join-Path $StageDir $ca)
 }
@@ -117,6 +120,7 @@ if ($null -ne $WixCmd) {
         -arch $WixArch `
         -d "ProductVersion=$MsiVersion" `
         -d "GuiExe=$GuiExe" `
+        -d "CliExe=$CliExe" `
         -d "CoreDir=$CoreDir" `
         -d "AppIcon=$AppIcon" `
         -o $MsiPath

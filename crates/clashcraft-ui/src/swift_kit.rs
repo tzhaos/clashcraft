@@ -858,15 +858,21 @@ pub fn swift_text_field(
         StrokeKind::Inside,
     );
 
-    let inner = rect.shrink2(Vec2::new(9.0, 5.0));
-    // Use `new_child` so the parent horizontal layout cursor stays at `rect.max.x + item_spacing.x`.
-    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
+    let inner = rect.shrink2(Vec2::new(9.0, 0.0));
+    // Use `new_child` + vertically centered layout so TextEdit aligns dead-center in `28px` box
+    // and never disturbs the parent horizontal layout cursor.
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
     let out = TextEdit::singleline(value)
         .id(edit_id)
         .frame(Frame::NONE)
         .font(ui_font(12.5))
         .text_color(theme.label)
-        .hint_text(egui::RichText::new(hint).size(12.5).color(theme.tertiary_label))
+        .align(egui::Align2::LEFT_CENTER)
+        .hint_text(egui::RichText::new(hint).font(ui_font(12.5)).color(theme.tertiary_label))
         .desired_width(inner.width())
         .show(&mut child);
     let changed = out.response.changed();
@@ -920,16 +926,21 @@ pub fn swift_search_field(
     let has_text = !query.is_empty();
     let right_pad = if has_text { 24.0 } else { 8.0 };
     let inner = Rect::from_min_max(
-        Pos2::new(rect.min.x + 25.0, rect.min.y + 5.0),
-        Pos2::new((rect.max.x - right_pad).max(rect.min.x + 40.0), rect.max.y - 5.0),
+        Pos2::new(rect.min.x + 26.0, rect.min.y),
+        Pos2::new((rect.max.x - right_pad).max(rect.min.x + 40.0), rect.max.y),
     );
-    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
     let out = TextEdit::singleline(query)
         .id(edit_id)
         .frame(Frame::NONE)
         .font(ui_font(12.0))
         .text_color(theme.label)
-        .hint_text(egui::RichText::new(hint).size(12.0).color(theme.tertiary_label))
+        .align(egui::Align2::LEFT_CENTER)
+        .hint_text(egui::RichText::new(hint).font(ui_font(12.0)).color(theme.tertiary_label))
         .desired_width(inner.width())
         .show(&mut child);
     let mut changed = out.response.changed();

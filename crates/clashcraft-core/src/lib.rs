@@ -62,5 +62,8 @@ pub use subscriptions::{
     import_remote_profile, parse_clash_deep_link, update_remote_profile,
     validate_yaml_looks_like_clash,
 };
-pub use system_proxy::SystemProxyController;
+pub use system_proxy::{
+    SystemProxyController, clear_stale_loopback_proxy, get_live_system_proxy,
+    is_loopback_proxy_server,
+};
 pub use ws_stream::{WsStreamConfig, stream_ws_text_frames};

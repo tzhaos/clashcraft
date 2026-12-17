@@ -464,6 +464,37 @@ impl ProfileStore {
         Ok(entries)
     }
 
+    /// Reorders stored profiles by moving the entry at `from` to index `to`.
+    pub fn reorder(&self, from: usize, to: usize) -> Result<Vec<ProfileEntry>, String> {
+        let mut entries = self.list()?;
+        if from >= entries.len() || to >= entries.len() || from == to {
+            return Ok(entries);
+        }
+        let item = entries.remove(from);
+        entries.insert(to, item);
+        self.write_index(&entries)?;
+        Ok(entries)
+    }
+
+    /// Re-reads a stored profile's YAML file from disk to refresh its cached `node_count` and
+    /// `updated_at_unix` (useful after editing a local YAML file externally).
+    pub fn refresh_local_meta(&self, id: &str) -> Result<Vec<ProfileEntry>, String> {
+        let mut entries = self.list()?;
+        let item = entries
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("Profile not found: {id}"))?;
+        let yaml_path = self.profile_yaml_path(&item.file_name);
+        let raw = fs::read_to_string(&yaml_path)
+            .map_err(|e| format!("Read profile YAML: {e}"))?;
+        item.node_count = count_yaml_proxies(&raw);
+        item.updated_at_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.write_index(&entries)?;
+        Ok(entries)
+    }
+
     /// Deletes a stored profile and its YAML file.
     pub fn delete_profile(&self, id: &str) -> Result<bool, String> {
         let mut entries = self.list()?;

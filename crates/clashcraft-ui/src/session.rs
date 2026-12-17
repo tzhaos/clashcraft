@@ -355,6 +355,7 @@ pub struct ClashPanelHost {
 
     pending_auto_start_with_tun: bool,
     last_watchdog_check: Option<web_time::Instant>,
+    last_proxy_reconcile: Option<web_time::Instant>,
     auto_restart_attempts: u8,
     last_auto_update_check: Option<web_time::Instant>,
     last_auto_update_attempt: HashMap<String, i64>,
@@ -435,6 +436,7 @@ impl ClashPanelHost {
             rule_draft_policy: "DIRECT".to_owned(),
             pending_auto_start_with_tun: false,
             last_watchdog_check: None,
+            last_proxy_reconcile: None,
             auto_restart_attempts: 0,
             last_auto_update_check: None,
             last_auto_update_attempt: HashMap::new(),
@@ -496,6 +498,9 @@ impl ClashPanelHost {
         crate::i18n::set_language_code(&self.settings.language);
         self.settings.autostart = clashcraft_tray::is_autostart_enabled();
         self.settings.register_clash_scheme = clashcraft_tray::is_clash_scheme_registered();
+        if !self.settings.system_proxy_enabled {
+            let _ = clashcraft_core::clear_stale_loopback_proxy(self.settings.mixed_port);
+        }
         if self.pending_auto_start_with_tun && self.is_elevated {
             self.settings.tun_enabled = true;
             self.save_settings();
@@ -595,8 +600,26 @@ impl ClashPanelHost {
                 }
             }
         }
+        self.maybe_reconcile_system_proxy(tab_visible);
         self.maybe_schedule_auto_subscription_update();
         self.sync_ws_streams(tab_visible);
+    }
+
+    fn maybe_reconcile_system_proxy(&mut self, tab_visible: bool) {
+        if self.isolated || !tab_visible {
+            return;
+        }
+        if self
+            .last_proxy_reconcile
+            .is_some_and(|t| t.elapsed().as_secs_f32() < 2.0)
+        {
+            return;
+        }
+        self.last_proxy_reconcile = Some(web_time::Instant::now());
+        if self.proxy_ctrl.reconcile_external_state(self.settings.mixed_port) {
+            self.settings.system_proxy_enabled = self.proxy_ctrl.is_active();
+            self.sync_runtime_state();
+        }
     }
 
     fn maybe_schedule_auto_subscription_update(&mut self) {
@@ -766,6 +789,41 @@ impl ClashPanelHost {
         let updated = store.update_profile_meta(id, &name, url, interval_hours)?;
         self.profiles = updated;
         Ok(())
+    }
+
+    /// Reorders stored subscriptions by moving `from` to `to` and persisting `profiles.json`.
+    pub fn reorder_profile(&mut self, from: usize, to: usize) {
+        if from >= self.profiles.len() || to >= self.profiles.len() || from == to {
+            return;
+        }
+        if self.isolated {
+            let item = self.profiles.remove(from);
+            self.profiles.insert(to, item);
+            return;
+        }
+        let store = ProfileStore::new(self.data_dir.clone());
+        if let Ok(updated) = store.reorder(from, to) {
+            self.profiles = updated;
+        }
+    }
+
+    /// Reloads a local profile YAML from disk (updating cached node count & hot-reloading if active).
+    pub fn reload_local_profile(&mut self, id: &str) {
+        if self.isolated {
+            return;
+        }
+        let store = ProfileStore::new(self.data_dir.clone());
+        match store.refresh_local_meta(id) {
+            Ok(updated) => {
+                self.profiles = updated;
+                if self.settings.active_profile_id.as_deref() == Some(id) && self.is_core_running()
+                {
+                    self.hot_reload_active_profile();
+                }
+                self.push_success(crate::i18n::tr("Reloaded"));
+            }
+            Err(err) => self.push_error(err),
+        }
     }
 
     /// Copies a stored profile's YAML file to `dest`.
@@ -1443,7 +1501,10 @@ impl ClashPanelHost {
                 Err(err) => self.push_error(err),
             }
         } else {
-            match self.proxy_ctrl.disable_and_restore() {
+            match self
+                .proxy_ctrl
+                .disable_and_restore_for_port(self.settings.mixed_port)
+            {
                 Ok(()) => {
                     self.settings.system_proxy_enabled = false;
                     self.save_settings();
@@ -1681,7 +1742,9 @@ impl ClashPanelHost {
     pub fn shutdown_and_restore(&mut self) {
         self.stop_all_ws_streams();
         if !self.isolated {
-            let _ = self.proxy_ctrl.disable_and_restore();
+            let _ = self
+                .proxy_ctrl
+                .disable_and_restore_for_port(self.settings.mixed_port);
             if self.service_mode_active {
                 let _ = client_service_stop_core();
             }
