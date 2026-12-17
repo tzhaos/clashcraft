@@ -9,6 +9,7 @@ use egui::{
 use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, ui_font};
 use crate::i18n::{format_bytes, tr};
 use crate::icons::{MacBadgeTone, SfIcon, paint_sf_icon};
+use crate::reorder::{paint_drop_placeholder, show_floating_drag_card, step_reorder};
 use crate::session::{ActiveContextMenu, ClashPanelHost, RulesSubTab};
 use crate::swift_kit::{
     SwiftButtonStyle, grouped_row_corners, paint_swift_empty_state, swift_button,
@@ -275,29 +276,96 @@ fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
 
     let mut toggle_idx: Option<usize> = None;
     let mut open_menu: Option<(Pos2, usize)> = None;
-    let mut drag_swap: Option<(usize, usize)> = None;
-    let drag_key = egui::Id::NULL.with("cc_rule_drag_idx");
-    let dragging_from: Option<usize> = ui.ctx().data_mut(|d| d.get_temp(drag_key));
+    let mut drag_move: Option<(usize, usize)> = None;
+    let keys: Vec<String> = rules
+        .iter()
+        .map(|r| format!("{}:{}", r.rule_type, r.payload))
+        .collect();
+    let press_origin = ui.input(|i| i.pointer.press_origin());
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
 
     swift_detail_scroll(ui, "cc_priority_rules", 24.0, |ui, width| {
         swift_grouped_card(ui, width, theme, |ui, w| {
             let total = rules.len();
             let row_h = 48.0;
+            let mut slot_rects = Vec::with_capacity(total);
+            let mut resps = Vec::with_capacity(total);
+            let mut started = None;
+
+            for (idx, key) in keys.iter().enumerate() {
+                let (sr, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
+                let resp = ui.interact(
+                    sr,
+                    ui.scope_id().with(("rule_row_slot", key)),
+                    Sense::click_and_drag(),
+                );
+                let toggle_zone =
+                    Rect::from_min_max(Pos2::new(sr.max.x - 68.0, sr.min.y), sr.max);
+                if resp.drag_started() && press_origin.is_none_or(|p| !toggle_zone.contains(p)) {
+                    let grab = press_origin
+                        .or_else(|| resp.interact_pointer_pos())
+                        .unwrap_or(sr.center());
+                    started = Some((idx, grab));
+                }
+                slot_rects.push(sr);
+                resps.push(resp);
+            }
+
+            let frame = step_reorder(
+                ui.ctx(),
+                egui::Id::NULL.with("cc_rule_flip_reorder"),
+                &keys,
+                &slot_rects,
+                started,
+                false,
+            );
+            drag_move = frame.committed_move;
+
+            if let Some(target) = frame.target_slot {
+                paint_drop_placeholder(ui.painter(), slot_rects[target], false, theme);
+            }
+
             for (idx, rule) in rules.iter().enumerate() {
+                if frame.active_from == Some(idx) {
+                    continue;
+                }
+                let rr = frame.item_rects[idx];
+                let resp = &resps[idx];
                 let has_div = idx + 1 < total;
-                let (rr, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+                let displaced = (rr.min.y - slot_rects[idx].min.y).abs() > 0.6;
+                let hovered = frame.active_from.is_none() && resp.hovered();
                 let is_menu = matches!(
                     host.active_menu,
                     Some(ActiveContextMenu::PriorityRule { idx: mi, .. }) if mi == idx
                 );
-                let is_drag_src = dragging_from == Some(idx);
-                if is_menu || is_drag_src {
+
+                if frame.active_from.is_none()
+                    && let Some(hp) = hover_pos
+                    && rr.contains(hp)
+                {
+                    let grip_zone = Rect::from_min_size(rr.min, Vec2::new(36.0, row_h));
+                    let toggle_zone =
+                        Rect::from_min_max(Pos2::new(rr.max.x - 68.0, rr.min.y), rr.max);
+                    if grip_zone.contains(hp) {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                    } else if !toggle_zone.contains(hp) {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                }
+
+                if displaced {
+                    ui.painter().rect_filled(
+                        rr.shrink2(Vec2::new(1.0, 0.5)),
+                        CornerRadius::same(8),
+                        theme.card_bg,
+                    );
+                } else if is_menu {
                     ui.painter().rect_filled(
                         rr.shrink2(Vec2::new(1.0, if idx == 0 || !has_div { 1.0 } else { 0.0 })),
                         grouped_row_corners(idx, total),
                         theme.accent_soft,
                     );
-                } else if resp.hovered() {
+                } else if hovered {
                     ui.painter().rect_filled(
                         rr.shrink2(Vec2::new(1.0, if idx == 0 || !has_div { 1.0 } else { 0.0 })),
                         grouped_row_corners(idx, total),
@@ -305,76 +373,20 @@ fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
                     );
                 }
 
-                // Drag handle on far left
-                let grip_r = Rect::from_min_size(rr.min, Vec2::new(36.0, row_h));
-                let grip_resp = ui
-                    .interact(grip_r, ui.scope_id().with(("rule_grip", idx)), Sense::drag())
-                    .on_hover_cursor(CursorIcon::Grab);
-                paint_sf_icon(
-                    ui.painter(),
-                    Rect::from_center_size(Pos2::new(rr.min.x + 18.0, rr.center().y), Vec2::splat(13.5)),
-                    SfIcon::GripVertical,
-                    theme.tertiary_label,
-                );
-                if grip_resp.drag_started() {
-                    ui.ctx().data_mut(|d| d.insert_temp(drag_key, idx));
-                }
-                if dragging_from.is_some()
-                    && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rr.contains(p)))
-                    && ui.input(|i| i.pointer.any_released())
-                    && let Some(from) = dragging_from
-                    && from != idx
+                if paint_priority_rule_row_contents(
+                    ui,
+                    rr,
+                    idx,
+                    rule,
+                    hovered,
+                    false,
+                    theme,
+                ) && frame.active_from.is_none()
                 {
-                    drag_swap = Some((from, idx));
+                    toggle_idx = Some(idx);
                 }
 
-                // Right-side toggle + policy label
-                let right_r = Rect::from_min_max(
-                    Pos2::new(rr.max.x - 190.0, rr.min.y),
-                    Pos2::new(rr.max.x - 16.0, rr.max.y),
-                );
-                ui.scope_builder(UiBuilder::new().max_rect(right_r), |ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        if swift_toggle(ui, &format!("prule_tog_{idx}"), rule.enabled, true, theme) {
-                            toggle_idx = Some(idx);
-                        }
-                        let pol_col = if !rule.enabled {
-                            theme.tertiary_label
-                        } else if rule.policy.eq_ignore_ascii_case("DIRECT") {
-                            theme.secondary_label
-                        } else if rule.policy.eq_ignore_ascii_case("REJECT") {
-                            theme.tertiary_label
-                        } else {
-                            theme.accent
-                        };
-                        ui.label(
-                            egui::RichText::new(&rule.policy)
-                                .font(ui_font(12.5))
-                                .color(pol_col),
-                        );
-                    });
-                });
-
-                // Rule type + payload
-                let type_x = rr.min.x + 36.0;
-                let type_w = 132.0;
-                let pay_x = type_x + type_w;
-                let pay_w = (right_r.min.x - pay_x - 12.0).max(80.0);
-                let type_col = if rule.enabled {
-                    theme.secondary_label
-                } else {
-                    theme.tertiary_label
-                };
-                let pay_col = if rule.enabled {
-                    theme.label
-                } else {
-                    theme.tertiary_label
-                };
-                paint_col_text(ui, type_x, type_w - 8.0, rr.center().y, &rule.rule_type, true, type_col);
-                paint_col_text(ui, pay_x, pay_w, rr.center().y, &rule.payload, true, pay_col);
-
-                if has_div {
+                if has_div && frame.active_from.is_none() && !displaced {
                     ui.painter().line_segment(
                         [
                             Pos2::new(rr.min.x + 16.0, rr.max.y - 0.5),
@@ -384,18 +396,33 @@ fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
                     );
                 }
 
-                if resp.secondary_clicked() {
+                if frame.active_from.is_none() && resp.secondary_clicked() {
                     let pos = resp.interact_pointer_pos().unwrap_or(rr.center());
                     open_menu = Some((pos, idx));
                 }
             }
+
+            if let (Some(from), Some(frect)) = (frame.active_from, frame.floating_rect)
+                && let Some(rule) = rules.get(from)
+            {
+                show_floating_drag_card(
+                    ui.ctx(),
+                    egui::Id::NULL.with("cc_rule_list_float"),
+                    frect,
+                    frame.lift,
+                    8,
+                    theme,
+                    |fui, inner_r| {
+                        let _ = paint_priority_rule_row_contents(
+                            fui, inner_r, from, rule, true, true, theme,
+                        );
+                    },
+                );
+            }
         });
     });
 
-    if ui.input(|i| i.pointer.any_released()) && dragging_from.is_some() {
-        ui.ctx().data_mut(|d| d.remove::<usize>(drag_key));
-    }
-    if let Some((from, to)) = drag_swap {
+    if let Some((from, to)) = drag_move {
         host.reorder_custom_rule(from, to);
     }
     if let Some(idx) = toggle_idx {
@@ -404,6 +431,83 @@ fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
     if let Some((pos, idx)) = open_menu {
         host.active_menu = Some(ActiveContextMenu::PriorityRule { anchor: pos, idx });
     }
+}
+
+fn paint_priority_rule_row_contents(
+    ui: &mut Ui,
+    rr: Rect,
+    idx: usize,
+    rule: &clashcraft_core::CustomRule,
+    hovered: bool,
+    is_floating: bool,
+    theme: &XcodeTheme,
+) -> bool {
+    let grip_col = if is_floating {
+        theme.accent
+    } else if hovered {
+        theme.secondary_label
+    } else {
+        theme.tertiary_label.gamma_multiply(0.55)
+    };
+    paint_sf_icon(
+        ui.painter(),
+        Rect::from_center_size(Pos2::new(rr.min.x + 18.0, rr.center().y), Vec2::splat(13.5)),
+        SfIcon::GripVertical,
+        grip_col,
+    );
+
+    let mut toggled = false;
+    let right_r = Rect::from_min_max(
+        Pos2::new(rr.max.x - 190.0, rr.min.y),
+        Pos2::new(rr.max.x - 16.0, rr.max.y),
+    );
+    let salt = if is_floating { "flt" } else { "row" };
+    ui.scope_builder(UiBuilder::new().max_rect(right_r), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            if swift_toggle(
+                ui,
+                &format!("prule_tog_{salt}_{idx}"),
+                rule.enabled,
+                !is_floating,
+                theme,
+            ) {
+                toggled = true;
+            }
+            let pol_col = if !rule.enabled {
+                theme.tertiary_label
+            } else if rule.policy.eq_ignore_ascii_case("DIRECT") {
+                theme.secondary_label
+            } else if rule.policy.eq_ignore_ascii_case("REJECT") {
+                theme.tertiary_label
+            } else {
+                theme.accent
+            };
+            ui.label(
+                egui::RichText::new(&rule.policy)
+                    .font(ui_font(12.5))
+                    .color(pol_col),
+            );
+        });
+    });
+
+    let type_x = rr.min.x + 36.0;
+    let type_w = 132.0;
+    let pay_x = type_x + type_w;
+    let pay_w = (right_r.min.x - pay_x - 12.0).max(80.0);
+    let type_col = if rule.enabled {
+        theme.secondary_label
+    } else {
+        theme.tertiary_label
+    };
+    let pay_col = if rule.enabled {
+        theme.label
+    } else {
+        theme.tertiary_label
+    };
+    paint_col_text(ui, type_x, type_w - 8.0, rr.center().y, &rule.rule_type, true, type_col);
+    paint_col_text(ui, pay_x, pay_w, rr.center().y, &rule.payload, true, pay_col);
+    toggled
 }
 
 fn show_all_rules(ui: &mut Ui, host: &ClashPanelHost, theme: &XcodeTheme) {

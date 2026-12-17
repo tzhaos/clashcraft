@@ -7,6 +7,7 @@ pub mod fonts;
 pub mod i18n;
 pub mod icons;
 pub mod installer;
+pub mod reorder;
 pub mod session;
 pub mod swift_kit;
 pub mod views;
