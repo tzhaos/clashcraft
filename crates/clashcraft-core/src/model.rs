@@ -6,6 +6,80 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Validates a user-supplied HTTP/HTTPS latency probe URL, rejecting non-HTTP schemes,
+/// credentials, control/whitespace characters, and localhost/loopback/unspecified hosts.
+pub fn validate_latency_test_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    let rest = if trimmed.len() > 8 && trimmed.as_bytes()[..8].eq_ignore_ascii_case(b"https://") {
+        &trimmed[8..]
+    } else if trimmed.len() > 7 && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
+        &trimmed[7..]
+    } else {
+        return Err("Latency test URL must start with http:// or https://");
+    };
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Latency test URL is invalid");
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err("Latency test URL is invalid");
+    }
+    let Some(host) = extract_url_host(authority) else {
+        return Err("Latency test URL is invalid");
+    };
+    if is_loopback_or_unspecified_host(host) {
+        return Err("Latency test URL cannot target localhost or loopback");
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn extract_url_host(authority: &str) -> Option<&str> {
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        &after_open[..close]
+    } else {
+        authority.split(':').next()?
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+fn is_loopback_or_unspecified_host(host: &str) -> bool {
+    let lc = host.trim_end_matches('.').to_ascii_lowercase();
+    if lc == "localhost" || lc.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = lc.parse::<std::net::IpAddr>() {
+        let canonical = ip.to_canonical();
+        return canonical.is_loopback() || canonical.is_unspecified();
+    }
+    false
+}
+
+/// Returns the expected HTTP status specification for a Mihomo `/delay` probe URL.
+#[must_use]
+pub fn expected_status_for_delay_url(test_url: &str) -> &'static str {
+    let after_scheme = test_url
+        .find("://")
+        .and_then(|i| test_url.get(i + 3..))
+        .unwrap_or(test_url);
+    let path_start = after_scheme.find('/').unwrap_or(after_scheme.len());
+    let path_and_query = &after_scheme[path_start..];
+    let path_end = path_and_query
+        .find(['?', '#'])
+        .unwrap_or(path_and_query.len());
+    let path = path_and_query[..path_end].to_ascii_lowercase();
+    if path.ends_with("/generate_204")
+        || path.ends_with("/gen_204")
+        || path == "generate_204"
+        || path == "gen_204"
+    {
+        "204"
+    } else {
+        "200-399"
+    }
+}
+
 /// Standard Windows loopback and private LAN bypass list for `ProxyOverride`.
 #[must_use]
 pub fn default_windows_proxy_bypass() -> String {
@@ -109,6 +183,9 @@ pub struct ClashSettings {
     pub latency_test_url: String,
     #[serde(default = "default_latency_timeout_ms")]
     pub latency_timeout_ms: u32,
+    /// When `true`, emits `unified-delay: true` so Mihomo measures post-handshake RTT.
+    #[serde(default = "default_true")]
+    pub unified_delay: bool,
     pub core_path: Option<PathBuf>,
     pub active_profile_id: Option<String>,
     #[serde(default = "default_true")]
@@ -157,6 +234,7 @@ impl Default for ClashSettings {
             system_proxy_bypass: default_windows_proxy_bypass(),
             latency_test_url: default_latency_test_url(),
             latency_timeout_ms: default_latency_timeout_ms(),
+            unified_delay: true,
             core_path: None,
             active_profile_id: None,
             auto_start_core: true,
@@ -480,5 +558,59 @@ mod tests {
 
         assert_eq!(parse_subscription_userinfo("not-a-valid-header"), None);
         assert_eq!(parse_subscription_userinfo(""), None);
+    }
+
+    #[test]
+    fn latency_test_url_validation_and_expected_status() {
+        assert_eq!(
+            validate_latency_test_url("  https://www.gstatic.com/generate_204 "),
+            Ok("https://www.gstatic.com/generate_204".to_owned())
+        );
+        assert_eq!(
+            validate_latency_test_url("http://cp.cloudflare.com/generate_204"),
+            Ok("http://cp.cloudflare.com/generate_204".to_owned())
+        );
+        assert_eq!(
+            validate_latency_test_url("HTTPS://example.com:8443/health?ok=1"),
+            Ok("HTTPS://example.com:8443/health?ok=1".to_owned())
+        );
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "ftp://example.com/a",
+            "https://example.com/a b",
+            "https://user:pass@example.com/a",
+            "https://",
+            "https://[::1",
+            "http://localhost/generate_204",
+            "http://sub.localhost./generate_204",
+            "http://127.0.0.1:8080/test",
+            "http://127.0.0.2/test",
+            "http://0.0.0.0/test",
+            "http://[::1]:9090/test",
+            "http://[::ffff:127.0.0.1]/test",
+        ] {
+            assert!(
+                validate_latency_test_url(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+
+        assert_eq!(
+            expected_status_for_delay_url("https://www.gstatic.com/generate_204"),
+            "204"
+        );
+        assert_eq!(
+            expected_status_for_delay_url("https://connectivitycheck.gstatic.com/gen_204?t=1"),
+            "204"
+        );
+        assert_eq!(
+            expected_status_for_delay_url("https://example.com/health"),
+            "200-399"
+        );
+        assert_eq!(
+            expected_status_for_delay_url("https://example.com"),
+            "200-399"
+        );
     }
 }

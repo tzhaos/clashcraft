@@ -325,7 +325,7 @@ fn render_sidebar(
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
 
-        // Top 44px brand header (logo + title + collapse button when expanded)
+        // Top 44px brand header (logo + title when expanded)
         let hdr = Rect::from_min_size(rect.min, Vec2::new(w, TOOLBAR_HEIGHT));
         if frameless {
             let drag = ui.interact(
@@ -360,24 +360,6 @@ fn render_sidebar(
                     tcol,
                 );
                 paint_centered_galley(ui.painter(), logo_r.max.x + 9.0, hdr.center().y, title_g, tcol);
-            }
-            if w >= 164.0 {
-                let btn_r = Rect::from_center_size(
-                    Pos2::new(hdr.max.x - 20.0, hdr.center().y),
-                    Vec2::splat(26.0),
-                );
-                let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
-                if swift_icon_btn(
-                    &mut child,
-                    "sb_collapse_btn",
-                    SfIcon::SidebarLeft,
-                    false,
-                    false,
-                    true,
-                    theme,
-                ) {
-                    cycle_sidebar_mode(host);
-                }
             }
         }
 
@@ -638,10 +620,9 @@ fn render_page_header(
         }
     }
 
-    // Left slot (shows sidebar restore/cycle button when sidebar is Rail or Hidden)
-    let show_hdr_toggle = !host.settings.sidebar_mode.is_multiple_of(3);
-    let toggle_offset = if show_hdr_toggle { 34.0 } else { 0.0 };
-    if show_hdr_toggle {
+    // Left slot: keep sidebar cycle button pinned at the start of the page header across all 3 states
+    let toggle_offset = 34.0;
+    {
         let btn_r = Rect::from_center_size(
             Pos2::new(rect.min.x + 24.0, rect.center().y),
             Vec2::splat(28.0),

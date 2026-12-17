@@ -598,8 +598,7 @@ fn render_quick_nodes_section(
                             let delay = info.and_then(|n| n.delay_ms);
                             let proto = info.map_or("", |n| n.node_type.as_str());
                             let failed = host.failed_delay_nodes.contains(node_name.as_str());
-                            let testing = host.testing_nodes.contains(node_name.as_str())
-                                || host.testing_group.as_deref() == Some(group.name.as_str());
+                            let testing = host.testing_nodes.contains(node_name.as_str());
 
                             let (cr, resp) = ui.allocate_exact_size(
                                 Vec2::new(card_w, card_h),

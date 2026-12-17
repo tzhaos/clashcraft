@@ -4,6 +4,7 @@
 
 use std::time::UNIX_EPOCH;
 
+use clashcraft_core::validate_latency_test_url;
 use clashcraft_tray::TunServiceStatus;
 use egui::{Align, Frame, Layout, Margin, ScrollArea, Ui, Vec2};
 
@@ -163,6 +164,35 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                         swift_form_row(ui, w, tr("Allow LAN"), None, true, theme, |ui| {
                             if swift_toggle(ui, "set_allow_lan", lan, true, theme) {
                                 host.settings.allow_lan = !lan;
+                                host.apply_quick_settings();
+                            }
+                        });
+
+                        // Unified Delay
+                        let unified = host.settings.unified_delay;
+                        swift_form_row(ui, w, tr("Unified Delay"), None, true, theme, |ui| {
+                            if swift_toggle(ui, "set_unified_delay", unified, true, theme) {
+                                host.settings.unified_delay = !unified;
+                                host.apply_quick_settings();
+                            }
+                        });
+
+                        // Latency Test URL
+                        let url_valid = validate_latency_test_url(&host.latency_url_draft).is_ok();
+                        swift_form_row(ui, w, tr("Latency Test URL"), None, true, theme, |ui| {
+                            let out = swift_text_field(
+                                ui,
+                                "set_latency_url",
+                                &mut host.latency_url_draft,
+                                "https://www.gstatic.com/generate_204",
+                                220.0,
+                                !url_valid,
+                                theme,
+                            );
+                            if (out.submitted || out.lost_focus)
+                                && let Ok(valid) = validate_latency_test_url(&host.latency_url_draft)
+                                && valid != host.settings.latency_test_url
+                            {
                                 host.apply_quick_settings();
                             }
                         });

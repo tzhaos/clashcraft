@@ -28,7 +28,7 @@ use clashcraft_core::{
     import_remote_profile, load_runtime_state, load_settings_from_dir, managed_core_path,
     parse_clash_deep_link, probe_core_binary, probe_exit_ip, save_runtime_state,
     save_settings_to_dir, stream_ws_text_frames, synthesize_runtime_yaml, update_geodata_files,
-    update_remote_profile, wait_for_local_port,
+    update_remote_profile, validate_latency_test_url, wait_for_local_port,
 };
 use clashcraft_tray::TunServiceStatus;
 use parking_lot::Mutex;
@@ -258,9 +258,10 @@ enum ClashEvent {
         node: String,
         result: Result<u32, String>,
     },
-    GroupDelayTested {
-        group: String,
-        result: Result<HashMap<String, u32>, String>,
+    GroupDelayStreamItem {
+        epoch: u64,
+        node: String,
+        result: Result<u32, String>,
     },
     RulesLoaded(Result<Vec<RuleItem>, String>),
     ConnectionsLoaded(Result<ConnectionsSnapshot, String>),
@@ -331,6 +332,9 @@ pub struct ClashPanelHost {
     pub testing_nodes: std::collections::HashSet<String>,
     pub failed_delay_nodes: std::collections::HashSet<String>,
     pub testing_group: Option<String>,
+    group_test_cancel: Option<Arc<AtomicBool>>,
+    group_test_epoch: u64,
+    group_test_remaining: usize,
     pub is_elevated: bool,
     pub tun_service_status: TunServiceStatus,
     pub service_mode_active: bool,
@@ -414,6 +418,9 @@ impl ClashPanelHost {
             testing_nodes: std::collections::HashSet::new(),
             failed_delay_nodes: std::collections::HashSet::new(),
             testing_group: None,
+            group_test_cancel: None,
+            group_test_epoch: 0,
+            group_test_remaining: 0,
             is_elevated: false,
             tun_service_status: TunServiceStatus::NotInstalled,
             service_mode_active: false,
@@ -991,11 +998,23 @@ impl ClashPanelHost {
             self.push_error(crate::i18n::tr("Port must be a number between 1024 and 65535."));
             return;
         }
+        let url_raw = self.latency_url_draft.trim();
+        let validated_url = if url_raw.is_empty() {
+            None
+        } else {
+            match validate_latency_test_url(url_raw) {
+                Ok(valid) => Some(valid),
+                Err(msg) => {
+                    self.push_error(crate::i18n::tr(msg));
+                    return;
+                }
+            }
+        };
         let port_changed = self.settings.mixed_port != port;
         self.settings.mixed_port = port;
-        let url = self.latency_url_draft.trim();
-        if !url.is_empty() {
-            self.settings.latency_test_url = url.to_owned();
+        if let Some(valid) = validated_url {
+            self.settings.latency_test_url = valid.clone();
+            self.latency_url_draft = valid;
         }
         self.save_settings();
         self.sync_runtime_state();
@@ -1230,6 +1249,8 @@ impl ClashPanelHost {
     /// Cleanly terminates the current `mihomo` process before hot-swapping the kernel binary,
     /// preserving the user's `system_proxy_enabled` preference across the restart.
     fn teardown_core_for_restart(&mut self) {
+        self.cancel_active_group_test();
+        self.testing_nodes.clear();
         self.stop_all_ws_streams();
         if self.service_mode_active {
             let _ = client_service_stop_core();
@@ -1472,13 +1493,37 @@ impl ClashPanelHost {
         });
     }
 
+    fn cancel_active_group_test(&mut self) {
+        if let Some(flag) = self.group_test_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.group_test_epoch = self.group_test_epoch.wrapping_add(1);
+        self.group_test_remaining = 0;
+        if let Some(group) = self.testing_group.take()
+            && let Some(g) = self.proxies.groups.iter().find(|g| g.name == group)
+        {
+            for member in &g.all {
+                self.testing_nodes.remove(member);
+            }
+        }
+    }
+
     /// Tests single-node HTTP latency off-thread.
     pub fn test_node_delay(&mut self, node: String) {
+        if self.testing_nodes.contains(&node) {
+            return;
+        }
         let Some(client) = self.api_client() else {
             return;
         };
+        let url = match validate_latency_test_url(&self.settings.latency_test_url) {
+            Ok(valid) => valid,
+            Err(msg) => {
+                self.push_error(crate::i18n::tr(msg));
+                return;
+            }
+        };
         self.testing_nodes.insert(node.clone());
-        let url = self.settings.latency_test_url.clone();
         let timeout = self.settings.latency_timeout_ms;
         let tx = self.tx.clone();
         let waker = Arc::clone(&self.waker);
@@ -1489,21 +1534,80 @@ impl ClashPanelHost {
         });
     }
 
-    /// Tests latency across all nodes in a proxy group off-thread.
+    /// Streams latency tests across all nodes in a proxy group using up to 8 concurrent workers.
     pub fn test_group_delay(&mut self, group: String) {
+        if self.testing_group.as_deref() == Some(group.as_str()) {
+            return;
+        }
         let Some(client) = self.api_client() else {
             return;
         };
-        self.testing_group = Some(group.clone());
-        let url = self.settings.latency_test_url.clone();
+        let url = match validate_latency_test_url(&self.settings.latency_test_url) {
+            Ok(valid) => valid,
+            Err(msg) => {
+                self.push_error(crate::i18n::tr(msg));
+                return;
+            }
+        };
+        let members: Vec<String> = self
+            .proxies
+            .groups
+            .iter()
+            .find(|g| g.name == group)
+            .map(|g| {
+                g.all
+                    .iter()
+                    .filter(|m| !matches!(m.as_str(), "REJECT" | "REJECT-DROP" | "PASS"))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        self.cancel_active_group_test();
+        let epoch = self.group_test_epoch;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.group_test_cancel = Some(Arc::clone(&cancel));
+        self.testing_group = Some(group);
+        self.group_test_remaining = members.len();
+        for member in &members {
+            self.testing_nodes.insert(member.clone());
+        }
+        let worker_count = members.len().min(8);
+        let queue = Arc::new(Mutex::new(VecDeque::from(members)));
+        let client = Arc::new(client);
+        let url = Arc::new(url);
         let timeout = self.settings.latency_timeout_ms;
-        let tx = self.tx.clone();
-        let waker = Arc::clone(&self.waker);
-        thread::spawn(move || {
-            let result = client.test_group_delay(&group, &url, timeout);
-            let _ = tx.send(ClashEvent::GroupDelayTested { group, result });
-            wake(&waker);
-        });
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let client = Arc::clone(&client);
+            let url = Arc::clone(&url);
+            let cancel = Arc::clone(&cancel);
+            let tx = self.tx.clone();
+            let waker = Arc::clone(&self.waker);
+            thread::spawn(move || {
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let next = queue.lock().pop_front();
+                    let Some(node) = next else {
+                        break;
+                    };
+                    let result = client.test_node_delay(&node, &url, timeout);
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = tx.send(ClashEvent::GroupDelayStreamItem {
+                        epoch,
+                        node,
+                        result,
+                    });
+                    wake(&waker);
+                }
+            });
+        }
     }
 
     /// Toggles Windows WinINet system proxy takeover (using RAII snapshot & restore fuse).
@@ -1695,6 +1799,7 @@ impl ClashPanelHost {
 
     /// Switches active profile and hot-reloads `runtime.yaml` if `mihomo` is running.
     pub fn activate_profile(&mut self, profile_id: String) {
+        self.cancel_active_group_test();
         self.settings.active_profile_id = Some(profile_id);
         self.save_settings();
         if self.is_core_running() {
@@ -1783,6 +1888,8 @@ impl ClashPanelHost {
 
     /// Deterministic shutdown & WinINet system proxy restoration fuse (invoked on exit, disable, and Drop).
     pub fn shutdown_and_restore(&mut self) {
+        self.cancel_active_group_test();
+        self.testing_nodes.clear();
         self.stop_all_ws_streams();
         if !self.isolated {
             let _ = self
@@ -2057,8 +2164,12 @@ impl ClashPanelHost {
                     }
                 }
             }
-            ClashEvent::GroupDelayTested { group, result } => {
-                self.apply_group_delay_tested(&group, result);
+            ClashEvent::GroupDelayStreamItem {
+                epoch,
+                node,
+                result,
+            } => {
+                self.apply_group_delay_stream_item(epoch, &node, result);
             }
             ClashEvent::RulesLoaded(Ok(rules)) => self.rules = rules,
             ClashEvent::RulesLoaded(Err(err)) => self.push_error(err),
@@ -2129,28 +2240,21 @@ impl ClashPanelHost {
         }
     }
 
-    fn apply_group_delay_tested(&mut self, group: &str, result: Result<HashMap<String, u32>, String>) {
-        if self.testing_group.as_deref() == Some(group) {
-            self.testing_group = None;
+    fn apply_group_delay_stream_item(
+        &mut self,
+        epoch: u64,
+        node: &str,
+        result: Result<u32, String>,
+    ) {
+        if epoch != self.group_test_epoch {
+            return;
         }
-        match result {
-            Ok(map) => {
-                let group_members: Vec<String> = self
-                    .proxies
-                    .groups
-                    .iter()
-                    .find(|g| g.name == group)
-                    .map(|g| g.all.clone())
-                    .unwrap_or_default();
-                for member in &group_members {
-                    let ms = map.get(member).copied().unwrap_or(0);
-                    self.record_node_delay(member, ms);
-                }
-                for (name, ms) in map {
-                    self.record_node_delay(&name, ms);
-                }
-            }
-            Err(err) => self.push_error(err),
+        self.testing_nodes.remove(node);
+        self.record_node_delay(node, result.unwrap_or(0));
+        self.group_test_remaining = self.group_test_remaining.saturating_sub(1);
+        if self.group_test_remaining == 0 {
+            self.testing_group = None;
+            self.group_test_cancel = None;
         }
     }
 

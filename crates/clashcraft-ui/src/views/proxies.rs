@@ -288,9 +288,7 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
                                     let delay = info.and_then(|n| n.delay_ms);
                                     let proto = info.map_or("", |n| n.node_type.as_str());
                                     let failed = host.failed_delay_nodes.contains(name);
-                                    let testing = host.testing_nodes.contains(name)
-                                        || host.testing_group.as_deref()
-                                            == Some(group_name.as_str());
+                                    let testing = host.testing_nodes.contains(name);
 
                                     let (cr, resp) = ui.allocate_exact_size(
                                         Vec2::new(card_w, card_h),

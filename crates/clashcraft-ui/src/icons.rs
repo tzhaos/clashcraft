@@ -7,7 +7,7 @@
 //! - **Xcode SF Monochrome Glyphs** (`assets/icons/sf/*.svg`): uniform `1.55px` optical stroke on a
 //!   `20×20` grid with round caps/joins, hardware-tinted via GPU vertex color.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use egui::{
     Color32, ColorImage, Id, IconData, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2,
@@ -19,7 +19,7 @@ use tiny_skia::{Pixmap, Transform};
 
 const SF_ICON_CACHE_KEY: &str = "clashcraft_sf_icon_svg_cache_v2";
 const BADGE_ICON_CACHE_KEY: &str = "clashcraft_macos_badge_svg_cache_v2";
-const APP_LOGO_CACHE_KEY: &str = "clashcraft_app_logo_tex";
+const APP_LOGO_CACHE_KEY: &str = "clashcraft_app_logo_tex_v2";
 const APP_ICON_256_PNG: &[u8] = include_bytes!("../../../assets/app-icon/clashcraft_256.png");
 
 /// Continuous-curvature (`smoothing = 0.60`) rounded-square path for `[4..60] × [4..60]` (`56×56`, `r = 13.4`).
@@ -211,6 +211,11 @@ struct BadgeIconCache {
     entries: Arc<Mutex<FxHashMap<BadgeCacheKey, TextureHandle>>>,
 }
 
+#[derive(Clone, Default)]
+struct AppLogoCache {
+    entries: Arc<Mutex<FxHashMap<u32, TextureHandle>>>,
+}
+
 fn snap_rect(rect: Rect, size_pt: f32, ppp: f32) -> (Rect, u32) {
     let ppp = ppp.clamp(1.0, 4.0);
     let px = (size_pt * ppp).round().clamp(12.0, 224.0) as u32;
@@ -374,31 +379,102 @@ pub fn decode_embedded_app_icon() -> Option<IconData> {
     })
 }
 
-/// Paints the embedded ClashCraft squircle emblem inside `rect`.
+fn embedded_app_icon() -> Option<&'static IconData> {
+    static BASE: OnceLock<Option<IconData>> = OnceLock::new();
+    BASE.get_or_init(decode_embedded_app_icon).as_ref()
+}
+
+/// Downsamples a straight-RGBA image to `dst_px × dst_px` via premultiplied-alpha area averaging
+/// so small 96 DPI logos stay sharp without GPU bilinear decimation aliasing.
+fn downsample_rgba_area(src: &[u8], src_w: u32, src_h: u32, dst_px: u32) -> ColorImage {
+    let dst = dst_px.max(1) as usize;
+    let sw = src_w.max(1) as usize;
+    let sh = src_h.max(1) as usize;
+    if sw == dst && sh == dst && src.len() >= sw * sh * 4 {
+        return ColorImage::from_rgba_unmultiplied([dst, dst], &src[..sw * sh * 4]);
+    }
+    let scale_x = sw as f32 / dst as f32;
+    let scale_y = sh as f32 / dst as f32;
+    let mut out = vec![0_u8; dst * dst * 4];
+    for dy in 0..dst {
+        let y0 = dy as f32 * scale_y;
+        let y1 = ((dy + 1) as f32 * scale_y).min(sh as f32);
+        let sy_start = y0.floor() as usize;
+        let sy_end = (y1.ceil() as usize).min(sh);
+        for dx in 0..dst {
+            let x0 = dx as f32 * scale_x;
+            let x1 = ((dx + 1) as f32 * scale_x).min(sw as f32);
+            let sx_start = x0.floor() as usize;
+            let sx_end = (x1.ceil() as usize).min(sw);
+            let (mut pr, mut pg, mut pb, mut pa, mut wsum) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+            for sy in sy_start..sy_end {
+                let wy = (y1.min((sy + 1) as f32) - y0.max(sy as f32)).max(0.0);
+                for sx in sx_start..sx_end {
+                    let wx = (x1.min((sx + 1) as f32) - x0.max(sx as f32)).max(0.0);
+                    let w = wx * wy;
+                    let idx = (sy * sw + sx) * 4;
+                    if let Some(px) = src.get(idx..idx + 4) {
+                        let a = f32::from(px[3]) / 255.0;
+                        let wa = w * a;
+                        pr += f32::from(px[0]) * wa;
+                        pg += f32::from(px[1]) * wa;
+                        pb += f32::from(px[2]) * wa;
+                        pa += f32::from(px[3]) * w;
+                        wsum += w;
+                    }
+                }
+            }
+            let oidx = (dy * dst + dx) * 4;
+            if wsum > 0.0
+                && let Some(dst_px_bytes) = out.get_mut(oidx..oidx + 4)
+            {
+                let a_f = (pa / wsum).clamp(0.0, 255.0);
+                let a_u8 = a_f.round() as u8;
+                if a_u8 == 0 {
+                    dst_px_bytes.copy_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    let norm = a_f / 255.0 * wsum;
+                    dst_px_bytes[0] = (pr / norm).round().clamp(0.0, 255.0) as u8;
+                    dst_px_bytes[1] = (pg / norm).round().clamp(0.0, 255.0) as u8;
+                    dst_px_bytes[2] = (pb / norm).round().clamp(0.0, 255.0) as u8;
+                    dst_px_bytes[3] = a_u8;
+                }
+            }
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([dst, dst], &out)
+}
+
+/// Paints the embedded ClashCraft squircle emblem inside `rect`, pre-downsampled to exact physical pixels.
 pub fn paint_app_logo(painter: &Painter, rect: Rect) {
     let ctx = painter.ctx();
-    let key = Id::NULL.with(APP_LOGO_CACHE_KEY);
-    let existing = ctx.data_mut(|d| d.get_temp::<TextureHandle>(key));
-    let handle = if let Some(h) = existing {
-        h
-    } else {
-        let Some(icon) = decode_embedded_app_icon() else {
-            return;
-        };
-        let img = ColorImage::from_rgba_unmultiplied(
-            [icon.width as usize, icon.height as usize],
-            &icon.rgba,
+    let size_pt = rect.width().min(rect.height()).max(12.0);
+    let (draw_rect, px) = snap_rect(rect, size_pt, ctx.pixels_per_point());
+    let cache_id = Id::NULL.with(APP_LOGO_CACHE_KEY);
+    let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<AppLogoCache>(cache_id).clone());
+    let tex_id = if let Some(h) = cache.entries.lock().get(&px) {
+        Some(h.id())
+    } else if let Some(icon) = embedded_app_icon() {
+        let img = downsample_rgba_area(&icon.rgba, icon.width, icon.height, px);
+        let h = ctx.load_texture(
+            format!("clashcraft_app_logo_{px}"),
+            img,
+            TextureOptions::LINEAR,
         );
-        let h = ctx.load_texture("clashcraft_app_logo_256", img, TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(key, h.clone()));
-        h
+        let id = h.id();
+        cache.entries.lock().insert(px, h);
+        Some(id)
+    } else {
+        None
     };
-    painter.image(
-        handle.id(),
-        rect,
-        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-        Color32::WHITE,
-    );
+    if let Some(id) = tex_id {
+        painter.image(
+            id,
+            draw_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
 }
 
 #[cfg(test)]

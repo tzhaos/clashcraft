@@ -267,11 +267,14 @@ impl ClashApiClient {
         test_url: &str,
         timeout_ms: u32,
     ) -> Result<u32, String> {
+        let valid_url = crate::model::validate_latency_test_url(test_url)?;
+        let expected = crate::model::expected_status_for_delay_url(&valid_url);
         let path = format!(
-            "/proxies/{}/delay?url={}&timeout={}",
+            "/proxies/{}/delay?url={}&timeout={}&expected={}",
             percent_encode_path_segment(node),
-            percent_encode_query_value(test_url),
-            timeout_ms.max(500)
+            percent_encode_query_value(&valid_url),
+            timeout_ms.max(500),
+            percent_encode_query_value(expected),
         );
         let val = self.get_json(&path, Some(timeout_ms))?;
         val.get("delay")
@@ -287,11 +290,14 @@ impl ClashApiClient {
         test_url: &str,
         timeout_ms: u32,
     ) -> Result<HashMap<String, u32>, String> {
+        let valid_url = crate::model::validate_latency_test_url(test_url)?;
+        let expected = crate::model::expected_status_for_delay_url(&valid_url);
         let path = format!(
-            "/group/{}/delay?url={}&timeout={}",
+            "/group/{}/delay?url={}&timeout={}&expected={}",
             percent_encode_path_segment(group),
-            percent_encode_query_value(test_url),
-            timeout_ms.max(500)
+            percent_encode_query_value(&valid_url),
+            timeout_ms.max(500),
+            percent_encode_query_value(expected),
         );
         let val = self.get_json(&path, Some(timeout_ms.saturating_add(3000)))?;
         let mut delays = HashMap::new();

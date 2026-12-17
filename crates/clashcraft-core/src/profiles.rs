@@ -19,6 +19,7 @@ const CONTROLLED_TOP_KEYS: &[&str] = &[
     "bind-address",
     "mode",
     "log-level",
+    "unified-delay",
     "external-controller",
     "external-controller-tls",
     "secret",
@@ -228,6 +229,7 @@ pub fn synthesize_runtime_yaml(
     out.push_str(&format!("bind-address: \"{bind_addr}\"\n"));
     out.push_str(&format!("mode: {}\n", settings.mode.as_api_str()));
     out.push_str("log-level: info\n");
+    out.push_str(&format!("unified-delay: {}\n", settings.unified_delay));
     out.push_str(&format!(
         "external-controller: \"{}\"\n",
         yaml_escape_double_quoted(controller_addr)

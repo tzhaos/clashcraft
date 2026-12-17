@@ -42,7 +42,7 @@ pub use model::{
     ActiveConnection, ClashSettings, ConnectionsSnapshot, CoreState, CustomRule, LogEntry,
     LogLevel, ProfileEntry, ProxiesSnapshot, ProxyGroup, ProxyGroupType, ProxyMode, ProxyNode,
     RuleItem, SubscriptionUserInfo, TrafficSample, default_windows_proxy_bypass,
-    parse_subscription_userinfo,
+    expected_status_for_delay_url, parse_subscription_userinfo, validate_latency_test_url,
 };
 pub use profiles::{
     ProfileStore, count_yaml_proxies, default_clash_data_dir, generate_minimal_fallback_yaml,

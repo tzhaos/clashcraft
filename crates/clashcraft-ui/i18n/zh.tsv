@@ -371,3 +371,7 @@ Edit File...	编辑文件…
 Reload	重新加载
 Reloaded	已重新加载
 Edit YAML File	编辑 YAML 文件
+Unified Delay	统一延迟
+Latency test URL must start with http:// or https://	测速地址必须以 http:// 或 https:// 开头
+Latency test URL is invalid	测速地址格式无效
+Latency test URL cannot target localhost or loopback	测速地址不能指向本地回环地址
