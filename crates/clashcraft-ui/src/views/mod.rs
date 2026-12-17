@@ -1,6 +1,6 @@
 //! Minimalist Apple macOS (`1040×680` = `176px` sidebar + `44px` single-layer header + single detail canvas).
 
-pub mod diagnostics_modal;
+pub mod diagnostics;
 pub mod overview;
 pub mod profiles;
 pub mod proxies;
@@ -232,6 +232,7 @@ pub fn show_clashcraft_workbench(
             ClashViewTab::Connections => tables::show_connections_view(ui, host, theme),
             ClashViewTab::Rules => tables::show_rules_view(ui, host, theme),
             ClashViewTab::Logs => tables::show_logs_view(ui, host, theme),
+            ClashViewTab::Diagnostics => diagnostics::show_diagnostics_view(ui, host, theme),
             ClashViewTab::Settings => {
                 if settings::show_settings_view(ui, host, theme) {
                     out.theme_changed = true;
@@ -245,10 +246,8 @@ pub fn show_clashcraft_workbench(
         render_active_context_menu(ctx, full, &menu, host, theme);
     }
 
-    // 4. Modal sheets (Import / Edit Subscription / Add-Edit Rule / Network Analysis) centered in canvas_rect
-    if host.show_diagnosis_modal {
-        diagnostics_modal::render_diagnosis_modal(ctx, canvas_rect, host, theme);
-    } else if host.add_sub_dialog.is_some() {
+    // 4. Modal sheets (Import / Edit Subscription / Add-Edit Rule) centered in canvas_rect
+    if host.add_sub_dialog.is_some() {
         render_import_subscription_modal(ctx, canvas_rect, host, theme);
     } else if host.edit_profile_dialog.is_some() {
         render_edit_profile_modal(ctx, canvas_rect, host, theme);
@@ -288,6 +287,7 @@ fn nav_badge_spec(tab: ClashViewTab) -> (SfIcon, MacBadgeTone) {
         ClashViewTab::Connections => (SfIcon::Connections, MacBadgeTone::Green),
         ClashViewTab::Rules => (SfIcon::Branch, MacBadgeTone::Orange),
         ClashViewTab::Logs => (SfIcon::Terminal, MacBadgeTone::Slate),
+        ClashViewTab::Diagnostics => (SfIcon::Shield, MacBadgeTone::Cyan),
         ClashViewTab::Settings => (SfIcon::Gear, MacBadgeTone::Gray),
     }
 }
@@ -584,6 +584,11 @@ fn switch_view(host: &mut ClashPanelHost, tab: ClashViewTab) {
         ClashViewTab::Rules if host.is_core_running() && host.rules.is_empty() => {
             host.refresh_rules();
         }
+        ClashViewTab::Diagnostics
+            if host.diagnosis_report.is_none() && !host.diagnosis_running =>
+        {
+            host.run_network_diagnosis();
+        }
         _ => {}
     }
 }
@@ -648,6 +653,7 @@ fn render_page_header(
         ClashViewTab::Overview
         | ClashViewTab::Profiles
         | ClashViewTab::Connections
+        | ClashViewTab::Diagnostics
         | ClashViewTab::Settings => {
             let tg = ui.painter().layout_no_wrap(
                 tr(host.active_view.label_key()).to_owned(),
@@ -965,20 +971,44 @@ fn render_page_header(
                         theme,
                     );
                 }
-                ClashViewTab::Overview => {
+                ClashViewTab::Diagnostics => {
+                    let lbl = if host.diagnosis_report.is_some() {
+                        tr("Re-run")
+                    } else {
+                        tr("Run Analysis")
+                    };
                     if swift_button(
                         ui,
-                        tr("Diagnose"),
-                        SwiftButtonStyle::Bordered,
-                        Some(SfIcon::Shield),
-                        76.0,
-                        true,
+                        lbl,
+                        SwiftButtonStyle::Prominent,
+                        Some(SfIcon::Refresh),
+                        82.0,
+                        !host.diagnosis_running,
                         theme,
                     ) {
                         host.run_network_diagnosis();
                     }
+                    if let Some(ref rep) = host.diagnosis_report.clone()
+                        && !host.diagnosis_running
+                        && swift_button(
+                            ui,
+                            tr("Copy Report"),
+                            SwiftButtonStyle::Bordered,
+                            Some(SfIcon::Copy),
+                            86.0,
+                            true,
+                            theme,
+                        )
+                    {
+                        ctx.copy_text(diagnostics::format_report_plain(rep));
+                        host.push_toast(
+                            ToastTone::Success,
+                            Some("copy"),
+                            tr("Copied").to_owned(),
+                        );
+                    }
                 }
-                ClashViewTab::Settings => {}
+                ClashViewTab::Overview | ClashViewTab::Settings => {}
             }
         });
     });

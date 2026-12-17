@@ -23,7 +23,11 @@ const CAPTIVE_URLS: &[&str] = &[
     "http://connect.rom.miui.com/generate_204",
     "http://www.msftconnecttest.com/connecttest.txt",
 ];
-const DIRECT_HTTPS_URLS: &[&str] = &["https://www.baidu.com/", "https://www.qq.com/"];
+const DIRECT_HTTPS_URLS: &[&str] = &[
+    "https://connect.rom.miui.com/generate_204",
+    "https://connectivitycheck.platform.hicloud.com/generate_204",
+    "https://www.baidu.com/",
+];
 const DNS_PROBE_HOSTS: &[&str] = &["www.baidu.com", "www.alidns.com"];
 const ELEVATED_LATENCY_MS: u32 = 280;
 const HIGH_LATENCY_MS: u32 = 600;
@@ -618,46 +622,61 @@ fn run_captive_probe() -> (Option<String>, Option<u32>) {
     (None, None)
 }
 
-fn run_direct_https_probe() -> (bool, bool, Option<u32>, Option<i64>, String) {
-    let agent = build_direct_agent(3000, 2);
-    let mut saw_tls = false;
-    let mut last_err = "Timeout".to_owned();
-    for url in DIRECT_HTTPS_URLS {
-        let t0 = Instant::now();
-        match agent.head(*url).header("User-Agent", "ClashCraft/1.0").call() {
-            Ok(resp) => {
-                let ms = t0.elapsed().as_millis().min(99_999) as u32;
-                let skew = resp
-                    .headers()
-                    .get("date")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(parse_http_date_unix)
-                    .map(|srv| {
-                        let now = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map_or(srv, |d| d.as_secs() as i64);
-                        now - srv
-                    });
-                let code = resp.status().as_u16();
-                return (false, false, Some(ms), skew, format!("HTTP {code}"));
-            }
-            Err(err) => {
-                let msg = err.to_string();
-                let lc = msg.to_ascii_lowercase();
-                if lc.contains("certificate")
-                    || lc.contains("tls")
-                    || lc.contains("issuer")
-                    || lc.contains("handshake")
-                {
-                    saw_tls = true;
-                    last_err = "TLS error".to_owned();
-                } else {
-                    last_err = "Unreachable".to_owned();
-                }
-            }
+type DirectHttpsOutcome = (bool, bool, Option<u32>, Option<i64>, String);
+
+fn run_direct_https_probe() -> DirectHttpsOutcome {
+    let results: Vec<DirectHttpsOutcome> = std::thread::scope(|s| {
+        let handles: Vec<_> = DIRECT_HTTPS_URLS
+            .iter()
+            .map(|&url| s.spawn(move || probe_single_direct_https(url)))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    if let Some(best) = results
+        .iter()
+        .filter(|(offline, tls, ..)| !*offline && !*tls)
+        .min_by_key(|(_, _, ms, ..)| ms.unwrap_or(u32::MAX))
+    {
+        return best.clone();
+    }
+    let saw_tls = results.iter().any(|(_, tls, ..)| *tls);
+    let detail = if saw_tls {
+        "TLS error".to_owned()
+    } else {
+        "Unreachable".to_owned()
+    };
+    (!saw_tls, saw_tls, None, None, detail)
+}
+
+fn probe_single_direct_https(url: &str) -> (bool, bool, Option<u32>, Option<i64>, String) {
+    let agent = build_direct_agent(3000, 1);
+    let t0 = Instant::now();
+    match agent.get(url).header("User-Agent", "ClashCraft/1.0").call() {
+        Ok(resp) => {
+            let ms = t0.elapsed().as_millis().min(99_999) as u32;
+            let skew = resp
+                .headers()
+                .get("date")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_http_date_unix)
+                .map(|srv| {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(srv, |d| d.as_secs() as i64);
+                    now - srv
+                });
+            let code = resp.status().as_u16();
+            (false, false, Some(ms), skew, format!("HTTP {code}"))
+        }
+        Err(err) => {
+            let lc = err.to_string().to_ascii_lowercase();
+            let is_tls = lc.contains("certificate")
+                || lc.contains("tls")
+                || lc.contains("issuer")
+                || lc.contains("handshake");
+            (!is_tls, is_tls, None, None, "Unreachable".to_owned())
         }
     }
-    (!saw_tls, saw_tls, None, None, last_err)
 }
 
 fn skipped_proxy_result() -> ProxyProbeResult {
@@ -755,7 +774,7 @@ fn probe_proxy_nodes(
         return res;
     }
 
-    let sample_names = pick_diverse_samples(&group.all, now, endpoints);
+    let sample_names = pick_diverse_samples(&group.all, now, endpoints, &snap);
     let (cur_delay, sample_delays) = std::thread::scope(|s| {
         let h_cur = s.spawn(|| api.test_node_delay(now, test_url, 3500));
         let handles: Vec<_> = sample_names
@@ -951,16 +970,48 @@ fn raw_tcp_reachable(server: &str, port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok()
 }
 
+fn is_info_banner_node(name: &str) -> bool {
+    let lc = name.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "剩余流量",
+        "套餐到期",
+        "到期时间",
+        "过期时间",
+        "距离",
+        "重置",
+        "官网",
+        "网址",
+        "公告",
+        "失联",
+        "expire",
+        "traffic",
+        "website",
+    ];
+    PATTERNS.iter().any(|p| name.contains(p) || lc.contains(p))
+}
+
 fn pick_diverse_samples(
     all: &[String],
     now: &str,
     endpoints: &[ParsedNodeEndpoint],
+    snap: &ProxiesSnapshot,
 ) -> Vec<String> {
     let candidates: Vec<&String> = all
         .iter()
         .filter(|m| {
             let s = m.as_str();
-            s != now && !matches!(s, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS")
+            if s == now
+                || matches!(s, "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS")
+                || is_info_banner_node(s)
+            {
+                return false;
+            }
+            !snap.nodes.get(s).is_some_and(|n| {
+                matches!(
+                    n.node_type.as_str(),
+                    "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Relay" | "Compatible"
+                )
+            })
         })
         .collect();
     if candidates.len() <= MAX_SAMPLE_NODES {
@@ -1130,7 +1181,7 @@ fn verdict_direct_network(
             Vec::new(),
         ));
     }
-    if s.direct_offline {
+    if s.direct_offline && s.current_delay_ms.is_none() && s.sampled_ok == 0 {
         let (summary, detail, hypotheses): (&str, String, &[&str]) =
             if let Some(ref corp) = s.corporate_proxy_detected {
                 (

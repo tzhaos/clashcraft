@@ -200,17 +200,19 @@ pub enum ClashViewTab {
     Connections,
     Rules,
     Logs,
+    Diagnostics,
     Settings,
 }
 
 impl ClashViewTab {
-    pub const PRIMARY: [Self; 6] = [
+    pub const PRIMARY: [Self; 7] = [
         Self::Overview,
         Self::Proxies,
         Self::Profiles,
         Self::Connections,
         Self::Rules,
         Self::Logs,
+        Self::Diagnostics,
     ];
 
     #[must_use]
@@ -222,6 +224,7 @@ impl ClashViewTab {
             Self::Connections => "Connections",
             Self::Rules => "Rules",
             Self::Logs => "Logs",
+            Self::Diagnostics => "Network Analysis",
             Self::Settings => "Settings",
         }
     }
@@ -345,7 +348,6 @@ pub struct ClashPanelHost {
     pub live_tun_verified: Option<bool>,
     pub exit_ip_info: Option<ExitIpInfo>,
     pub exit_ip_probing: bool,
-    pub show_diagnosis_modal: bool,
     pub diagnosis_running: bool,
     pub diagnosis_report: Option<DiagnosisReport>,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
@@ -434,7 +436,6 @@ impl ClashPanelHost {
             live_tun_verified: None,
             exit_ip_info: None,
             exit_ip_probing: false,
-            show_diagnosis_modal: false,
             diagnosis_running: false,
             diagnosis_report: None,
             add_sub_dialog: None,
@@ -1110,6 +1111,7 @@ impl ClashPanelHost {
                 }
             }
             ClashViewTab::Rules => self.refresh_rules(),
+            ClashViewTab::Diagnostics => self.run_network_diagnosis(),
             ClashViewTab::Logs | ClashViewTab::Settings => {}
         }
     }
@@ -1272,9 +1274,8 @@ impl ClashPanelHost {
         self.auto_restart_attempts = 0;
     }
 
-    /// Opens the network analysis sheet and runs layered probes off-thread.
+    /// Runs layered network analysis probes off-thread.
     pub fn run_network_diagnosis(&mut self) {
-        self.show_diagnosis_modal = true;
         if self.diagnosis_running {
             return;
         }

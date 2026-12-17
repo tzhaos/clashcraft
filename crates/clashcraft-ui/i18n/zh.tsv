@@ -377,6 +377,8 @@ Latency test URL is invalid	测速地址格式无效
 Latency test URL cannot target localhost or loopback	测速地址不能指向本地回环地址
 Diagnose	网络分析
 Network Analysis	网络分析
+Run Analysis	开始分析
+No analysis run yet	尚未进行网络分析
 Analyzing network...	正在分析网络...
 Re-run	重新检测
 Copy Report	复制报告
