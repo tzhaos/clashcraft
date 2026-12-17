@@ -137,7 +137,7 @@ pub enum ProxyEnvShell {
     Address,
 }
 
-/// Which single minimalist macOS context menu is currently open.
+/// Which single context menu is currently open.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActiveContextMenu {
     PortMenu {

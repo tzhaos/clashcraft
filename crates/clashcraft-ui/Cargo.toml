@@ -1,6 +1,6 @@
 [package]
 name = "clashcraft-ui"
-description = "Apple SwiftUI / Xcode-inspired native desktop proxy workbench UI for ClashCraft"
+description = "Native desktop proxy client UI for ClashCraft"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

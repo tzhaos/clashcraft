@@ -1,4 +1,4 @@
-//! **ClashCraft UI**: Authentic Apple SwiftUI / Xcode 15–16 (macOS Sonoma) native desktop client
+//! **ClashCraft UI**: Native desktop client
 //! for Mihomo (Clash Meta), complete with in-process system tray (`ClashTrayHost`) and Setup wizard.
 
 #![forbid(unsafe_code)]
@@ -461,7 +461,7 @@ pub(crate) fn clamp_wgpu_setup_device_limits(wgpu_setup: &mut eframe::egui_wgpu:
     }
 }
 
-/// Launches the standalone Apple SwiftUI / Xcode-styled **ClashCraft** desktop application.
+/// Launches the standalone **ClashCraft** desktop application.
 pub fn run_clashcraft_app(opts: ClashLaunchOptions) -> eframe::Result {
     let mut viewport = ViewportBuilder::default()
         .with_title("ClashCraft")

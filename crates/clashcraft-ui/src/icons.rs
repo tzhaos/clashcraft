@@ -1,10 +1,10 @@
-//! Bespoke macOS Sonoma & Xcode vector icon engine for **ClashCraft** (mastered in
+//! Vector icon engine for **ClashCraft** (mastered in
 //! `design/ClashCraft_Icon_System.figcraft`, rasterized at HiDPI via `resvg`).
 //!
 //! - **Colorful G2 Squircle Badges** (`assets/icons/badges/*.svg`): continuous-curvature `0.60`-smoothed
-//!   superellipse tiles, 3-stop Apple Light/Dark vertical gradients, top specular sheen, subtle inner
+//!   superellipse tiles, 3-stop Light/Dark vertical gradients, top specular sheen, subtle inner
 //!   rim, soft ambient drop shadow, and multi-layer translucent foreground glyphs.
-//! - **Xcode SF Monochrome Glyphs** (`assets/icons/sf/*.svg`): uniform `1.55px` optical stroke on a
+//! - **Monochrome Glyphs** (`assets/icons/sf/*.svg`): uniform `1.55px` optical stroke on a
 //!   `20×20` grid with round caps/joins, hardware-tinted via GPU vertex color.
 
 use std::sync::{Arc, OnceLock};
@@ -18,7 +18,7 @@ use rustc_hash::FxHashMap;
 use tiny_skia::{Pixmap, Transform};
 
 const SF_ICON_CACHE_KEY: &str = "clashcraft_sf_icon_svg_cache_v2";
-const BADGE_ICON_CACHE_KEY: &str = "clashcraft_macos_badge_svg_cache_v2";
+const BADGE_ICON_CACHE_KEY: &str = "clashcraft_badge_svg_cache_v2";
 const APP_LOGO_CACHE_KEY: &str = "clashcraft_app_logo_tex_v2";
 const APP_ICON_256_PNG: &[u8] = include_bytes!("../../../assets/app-icon/clashcraft_256.png");
 
@@ -30,7 +30,7 @@ const SQUIRCLE_SHADOW_PATH: &str = "M 23.0 5.4 H 41.0 C 51.8 5.4 60.0 13.6 60.0 
 /// Inset `0.6px` inner rim path (`[4.6..59.4] × [4.6..59.4]`).
 const SQUIRCLE_RIM_PATH: &str = "M 23.2 4.6 H 40.8 C 51.3 4.6 59.4 12.7 59.4 23.2 V 40.8 C 59.4 51.3 51.3 59.4 40.8 59.4 H 23.2 C 12.7 59.4 4.6 51.3 4.6 40.8 V 23.2 C 4.6 12.7 12.7 4.6 23.2 4.6 Z";
 
-/// Monochrome vector glyphs for Xcode Toolbar, menus, buttons, and SwiftUI forms.
+/// Monochrome vector glyphs for toolbars, menus, buttons, and forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SfIcon {
     SidebarLeft,
@@ -143,7 +143,7 @@ impl SfIcon {
         }
     }
 
-    /// Bespoke multi-layer `64×64` foreground SVG designed specifically for macOS squircle badges.
+    /// Bespoke multi-layer `64×64` foreground SVG designed specifically for squircle badges.
     #[must_use]
     pub const fn badge_artwork_svg(self) -> &'static str {
         match self {
@@ -164,7 +164,7 @@ impl SfIcon {
     }
 }
 
-/// Apple macOS Sonoma / Sequoia semantic 3-stop squircle badge palettes.
+/// Semantic 3-stop squircle badge palettes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MacBadgeTone {
     Blue,
@@ -177,7 +177,7 @@ pub enum MacBadgeTone {
 }
 
 impl MacBadgeTone {
-    /// `(top_hex, mid_hex, bottom_hex)` 3-stop vertical linear gradient tuned for macOS Light/Dark.
+    /// `(top_hex, mid_hex, bottom_hex)` 3-stop vertical linear gradient tuned for Light/Dark.
     #[must_use]
     pub const fn gradient_stops(self, is_dark: bool) -> (&'static str, &'static str, &'static str) {
         match (self, is_dark) {
@@ -291,7 +291,7 @@ pub(crate) fn rasterize_svg(svg_str: &str, px: u32) -> Option<ColorImage> {
     ))
 }
 
-/// Paints a monochrome Xcode/SF vector glyph inside `rect` hardware-tinted to `color`.
+/// Paints a monochrome vector glyph inside `rect` hardware-tinted to `color`.
 pub fn paint_sf_icon(painter: &Painter, rect: Rect, icon: SfIcon, color: Color32) {
     let ctx = painter.ctx();
     let size_pt = rect.width().min(rect.height()).max(8.0);
@@ -322,7 +322,7 @@ pub fn paint_sf_icon(painter: &Painter, rect: Rect, icon: SfIcon, color: Color32
     }
 }
 
-/// Paints a bespoke macOS Sonoma continuous-curvature gradient squircle badge (cached at HiDPI).
+/// Paints a continuous-curvature gradient squircle badge (cached at HiDPI).
 pub fn paint_macos_nav_badge(
     painter: &Painter,
     rect: Rect,

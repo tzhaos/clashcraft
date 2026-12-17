@@ -903,7 +903,7 @@ impl eframe::App for SetupEframeApp {
     }
 }
 
-/// Launches the standalone macOS / SwiftUI-styled `ClashCraft-Setup` desktop window.
+/// Launches the standalone `ClashCraft-Setup` desktop window.
 pub fn run_installer_app(opts: InstallerLaunchOptions) -> eframe::Result {
     let title = if opts.uninstall_mode {
         "ClashCraft Uninstaller"

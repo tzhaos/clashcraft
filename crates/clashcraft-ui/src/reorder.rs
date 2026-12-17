@@ -1,4 +1,4 @@
-//! Smooth macOS SwiftUI-style FLIP spring drag-and-drop reorder controller for 1D lists and 2D grids.
+//! Smooth FLIP spring drag-and-drop reorder controller for 1D lists and 2D grids.
 //!
 //! Features:
 //! - **Pointer-locked floating card**: preserves exact grab offset (never snaps awkwardly to cursor center),

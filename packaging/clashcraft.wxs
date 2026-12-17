@@ -33,7 +33,7 @@
               Id="StartMenuShortcut"
               Directory="ProgramMenuFolder"
               Name="ClashCraft"
-              Description="Apple SwiftUI and Xcode styled Native Mihomo Desktop Client"
+              Description="Native Mihomo Desktop Proxy Client"
               WorkingDirectory="INSTALLFOLDER"
               Icon="ClashCraftIcon.exe"
               IconIndex="0"
@@ -61,7 +61,7 @@
         <Shortcut
             Id="ClashCraftDesktopShortcut"
             Name="ClashCraft"
-            Description="Apple SwiftUI and Xcode styled Native Mihomo Desktop Client"
+            Description="Native Mihomo Desktop Proxy Client"
             Target="[INSTALLFOLDER]clashcraft.exe"
             WorkingDirectory="INSTALLFOLDER"
             Icon="ClashCraftIcon.exe"

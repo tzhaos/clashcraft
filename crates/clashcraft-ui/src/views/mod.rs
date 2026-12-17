@@ -1,4 +1,4 @@
-//! Minimalist Apple macOS (`1040×680` = `176px` sidebar + `44px` single-layer header + single detail canvas).
+//! Main workbench shell (`1040×680` = `36px` title bar + collapsible sidebar + `44px` page toolbar + detail canvas).
 
 pub mod diagnostics;
 pub mod overview;
@@ -35,6 +35,7 @@ use crate::xcode_theme::XcodeTheme;
 pub const SIDEBAR_EXPANDED_W: f32 = 196.0;
 pub const SIDEBAR_RAIL_W: f32 = 64.0;
 pub const SIDEBAR_WIDTH: f32 = SIDEBAR_EXPANDED_W;
+pub const TITLEBAR_HEIGHT: f32 = 36.0;
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const PROXY_GROUP_LIST_WIDTH: f32 = 188.0;
 const WIN_CTRLS_WIDTH: f32 = 114.0;
@@ -184,7 +185,23 @@ pub fn show_clashcraft_workbench(
     ui.painter()
         .rect_filled(full, CornerRadius::ZERO, theme.window_bg);
 
-    // 1. Animated 3-state Left Sidebar (Expanded 196px / Icon Rail 64px / Hidden 0px)
+    // 1. Standalone full-width top window title bar (drag zone + brand + sidebar toggle + window controls)
+    let body_rect = if frameless {
+        let tb_rect = Rect::from_min_size(full.min, Vec2::new(full.width(), TITLEBAR_HEIGHT));
+        render_title_bar(ctx, ui, tb_rect, host, theme, &mut out);
+        ui.painter().line_segment(
+            [
+                Pos2::new(tb_rect.min.x, tb_rect.max.y - 0.5),
+                Pos2::new(tb_rect.max.x, tb_rect.max.y - 0.5),
+            ],
+            Stroke::new(1.0, theme.hairline),
+        );
+        Rect::from_min_max(Pos2::new(full.min.x, tb_rect.max.y), full.max)
+    } else {
+        full
+    };
+
+    // 2. Animated 3-state Left Sidebar (Expanded 196px / Icon Rail 64px / Hidden 0px)
     let sb_mode = host.settings.sidebar_mode % 3;
     let target_sb_w = match sb_mode {
         1 => SIDEBAR_RAIL_W,
@@ -193,9 +210,9 @@ pub fn show_clashcraft_workbench(
     };
     let anim_id = Id::NULL.with(SIDEBAR_ANIM_KEY);
     let cur_sb_w = animate_sidebar_width(ctx, anim_id, target_sb_w);
-    let sb_rect = Rect::from_min_size(full.min, Vec2::new(cur_sb_w, full.height()));
+    let sb_rect = Rect::from_min_size(body_rect.min, Vec2::new(cur_sb_w, body_rect.height()));
     if cur_sb_w > 1.5 {
-        render_sidebar(ui, sb_rect, host, frameless, theme);
+        render_sidebar(ui, sb_rect, host, theme);
         ui.painter().line_segment(
             [
                 Pos2::new(sb_rect.max.x - 0.5, sb_rect.min.y),
@@ -205,13 +222,13 @@ pub fn show_clashcraft_workbench(
         );
     }
 
-    // 2. Right column: 44px Unified Page Header + Single Detail Canvas
-    let detail_rect = Rect::from_min_max(Pos2::new(sb_rect.max.x, full.min.y), full.max);
+    // 3. Right column: dedicated 44px Page Toolbar + Single Detail Canvas
+    let detail_rect = Rect::from_min_max(Pos2::new(sb_rect.max.x, body_rect.min.y), body_rect.max);
     let hdr_rect = Rect::from_min_size(
         detail_rect.min,
         Vec2::new(detail_rect.width(), TOOLBAR_HEIGHT),
     );
-    render_page_header(ctx, ui, hdr_rect, host, frameless, theme, &mut out);
+    render_page_header(ctx, ui, hdr_rect, host, theme);
     ui.painter().line_segment(
         [
             Pos2::new(hdr_rect.min.x, hdr_rect.max.y - 0.5),
@@ -255,7 +272,7 @@ pub fn show_clashcraft_workbench(
         render_edit_rule_modal(ctx, canvas_rect, host, theme);
     }
 
-    // 5. Unified centered bottom-pill macOS toast notifications
+    // 5. Unified centered bottom-pill toast notifications
     if !toasts.is_empty() {
         let bottom_inset = if host.active_view == ClashViewTab::Connections
             && host.selected_connection_id.is_some()
@@ -312,11 +329,73 @@ fn animate_sidebar_width(ctx: &Context, id: Id, target: f32) -> f32 {
     next
 }
 
+fn render_title_bar(
+    ctx: &Context,
+    ui: &mut Ui,
+    rect: Rect,
+    host: &mut ClashPanelHost,
+    theme: &XcodeTheme,
+    out: &mut WorkbenchShellOut,
+) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
+
+    // Drag & double-click-to-maximize zone excluding left toggle and right window controls
+    let drag_r = Rect::from_min_max(
+        Pos2::new(rect.min.x + 38.0, rect.min.y),
+        Pos2::new((rect.max.x - WIN_CTRLS_WIDTH).max(rect.min.x + 38.0), rect.max.y),
+    );
+    let drag = ui.interact(
+        drag_r,
+        ui.scope_id().with("cc_titlebar_drag"),
+        Sense::click_and_drag(),
+    );
+    if drag.drag_started() {
+        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    if drag.double_clicked() {
+        let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+    }
+
+    // Left: pinned sidebar toggle + brand logo + app title (never moves when sidebar collapses)
+    let btn_r = Rect::from_center_size(
+        Pos2::new(rect.min.x + 22.0, rect.center().y),
+        Vec2::splat(26.0),
+    );
+    let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
+    if swift_icon_btn(
+        &mut child,
+        "tb_sb_toggle",
+        SfIcon::SidebarLeft,
+        false,
+        false,
+        true,
+        theme,
+    ) {
+        cycle_sidebar_mode(host);
+    }
+
+    let logo_r = Rect::from_center_size(
+        Pos2::new(rect.min.x + 52.0, rect.center().y),
+        Vec2::splat(20.0),
+    );
+    paint_app_logo(ui.painter(), logo_r);
+    let title_g = ui.painter().layout_no_wrap(
+        "ClashCraft".to_owned(),
+        ui_font_bold(13.0),
+        theme.label,
+    );
+    paint_centered_galley(ui.painter(), logo_r.max.x + 8.0, rect.center().y, title_g, theme.label);
+
+    // Right: Minimize / Maximize / Close
+    render_window_controls(ctx, ui, rect, theme, out);
+}
+
 fn render_sidebar(
     ui: &mut Ui,
     rect: Rect,
     host: &mut ClashPanelHost,
-    frameless: bool,
     theme: &XcodeTheme,
 ) {
     let w = rect.width();
@@ -328,51 +407,13 @@ fn render_sidebar(
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
 
-        // Top 44px brand header (logo + title when expanded)
-        let hdr = Rect::from_min_size(rect.min, Vec2::new(w, TOOLBAR_HEIGHT));
-        if frameless {
-            let drag = ui.interact(
-                hdr,
-                ui.scope_id().with("cc_sb_drag"),
-                Sense::click_and_drag(),
-            );
-            if drag.drag_started() {
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-            if drag.double_clicked() {
-                let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Maximized(!max));
-            }
-        }
-
-        if is_rail {
-            let logo_r = Rect::from_center_size(hdr.center(), Vec2::splat(26.0));
-            paint_app_logo(ui.painter(), logo_r);
-        } else {
-            let logo_r = Rect::from_center_size(
-                Pos2::new(hdr.min.x + 26.0, hdr.center().y),
-                Vec2::splat(24.0),
-            );
-            paint_app_logo(ui.painter(), logo_r);
-            if label_alpha > 0.05 {
-                let tcol = theme.label.gamma_multiply(label_alpha);
-                let title_g = ui.painter().layout_no_wrap(
-                    "ClashCraft".to_owned(),
-                    ui_font_bold(14.5),
-                    tcol,
-                );
-                paint_centered_galley(ui.painter(), logo_r.max.x + 9.0, hdr.center().y, title_g, tcol);
-            }
-        }
-
-        // 6 primary navigation rows
+        // 7 primary navigation rows
         let nav_pad_x = if is_rail { 0.0 } else { 10.0 };
         let nav_r = Rect::from_min_max(
-            Pos2::new(rect.min.x + nav_pad_x, hdr.max.y + 8.0),
+            Pos2::new(rect.min.x + nav_pad_x, rect.min.y + 10.0),
             Pos2::new(
                 rect.max.x - nav_pad_x,
-                (rect.max.y - 92.0).max(hdr.max.y + 44.0),
+                (rect.max.y - 92.0).max(rect.min.y + 44.0),
             ),
         );
         ui.scope_builder(UiBuilder::new().max_rect(nav_r), |ui| {
@@ -524,7 +565,7 @@ fn render_sidebar_row(
             .rect_filled(r, CornerRadius::same(8), theme.hover_bg);
     }
     let (icon, tone) = nav_badge_spec(tab);
-    // 30.0 * (56 / 64) = 26.25px crisp visual macOS squircle tile (+72% area vs 20px)
+    // 30.0 * (56 / 64) = 26.25px crisp visual squircle tile (+72% area vs 20px)
     paint_macos_nav_badge(
         ui.painter(),
         Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(30.0)),
@@ -563,7 +604,7 @@ fn render_sidebar_rail_row(
             .rect_filled(pill, CornerRadius::same(10), theme.hover_bg);
     }
     let (icon, tone) = nav_badge_spec(tab);
-    // 32.0 * (56 / 64) = 28.0px crisp visual macOS squircle tile in icon-rail mode
+    // 32.0 * (56 / 64) = 28.0px crisp visual squircle tile in icon-rail mode
     paint_macos_nav_badge(
         ui.painter(),
         Rect::from_center_size(pill.center(), Vec2::splat(32.0)),
@@ -598,56 +639,13 @@ fn render_page_header(
     ui: &mut Ui,
     rect: Rect,
     host: &mut ClashPanelHost,
-    frameless: bool,
     theme: &XcodeTheme,
-    out: &mut WorkbenchShellOut,
 ) {
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, theme.toolbar_bg);
 
-    let right_limit = if frameless {
-        rect.max.x - WIN_CTRLS_WIDTH - 10.0
-    } else {
-        rect.max.x - 16.0
-    };
-
-    // Background drag zone for frameless window
-    if frameless {
-        let drag_r = Rect::from_min_max(rect.min, Pos2::new(right_limit, rect.max.y));
-        let drag = ui.interact(
-            drag_r,
-            ui.scope_id().with("cc_hdr_drag"),
-            Sense::click_and_drag(),
-        );
-        if drag.drag_started() {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        if drag.double_clicked() {
-            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
-        }
-    }
-
-    // Left slot: keep sidebar cycle button pinned at the start of the page header across all 3 states
-    let toggle_offset = 34.0;
-    {
-        let btn_r = Rect::from_center_size(
-            Pos2::new(rect.min.x + 24.0, rect.center().y),
-            Vec2::splat(28.0),
-        );
-        let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
-        if swift_icon_btn(
-            &mut child,
-            "hdr_sb_toggle",
-            SfIcon::SidebarLeft,
-            false,
-            false,
-            true,
-            theme,
-        ) {
-            cycle_sidebar_mode(host);
-        }
-    }
+    let right_limit = rect.max.x - 16.0;
+    let toggle_offset = 0.0;
 
     match host.active_view {
         ClashViewTab::Overview
@@ -1012,10 +1010,6 @@ fn render_page_header(
             }
         });
     });
-
-    if frameless {
-        render_window_controls(ctx, ui, rect, theme, out);
-    }
 }
 
 fn render_window_controls(

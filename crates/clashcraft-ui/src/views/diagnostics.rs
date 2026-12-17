@@ -1,4 +1,4 @@
-//! Full-page macOS Sonoma / Xcode-styled **Network Analysis** view.
+//! Full-page **Network Analysis** view.
 
 use clashcraft_core::{
     CheckStatus, DiagnosisCategory, DiagnosisCheck, DiagnosisReport, RepairAction,

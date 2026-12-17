@@ -35,11 +35,11 @@ pub enum TrayIconMode {
     /// Neither System Proxy nor TUN is enabled (Standby / Slate Gray icon).
     #[default]
     Idle,
-    /// System Proxy (WinINet) is active; TUN is off (Apple System Blue icon).
+    /// System Proxy (WinINet) is active; TUN is off (Blue icon).
     SystemProxy,
-    /// TUN Virtual NIC (L3) is active; System Proxy is off (Apple Emerald Green icon).
+    /// TUN Virtual NIC (L3) is active; System Proxy is off (Emerald Green icon).
     Tun,
-    /// Both System Proxy and TUN Virtual NIC are active (Apple Indigo-Purple icon).
+    /// Both System Proxy and TUN Virtual NIC are active (Indigo-Purple icon).
     SystemProxyAndTun,
 }
 

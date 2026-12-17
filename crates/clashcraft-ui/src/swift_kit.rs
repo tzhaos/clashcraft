@@ -1,12 +1,12 @@
-//! Authentic Apple SwiftUI / Xcode 15–16 (macOS Sonoma) widget primitives.
+//! Shared desktop UI widget primitives for ClashCraft.
 //!
-//! Zero Win11 Fluent artifacts, zero macOS 26 "Liquid Glass" shiny glass bubbles:
-//! - `swift_toggle`: `38×22` macOS pill switch with `18×18` circular white thumb
-//! - `swift_segmented`: recessed macOS segmented `Picker(.segmented)`
+//! Clean, flat native controls:
+//! - `swift_toggle`: `38×22` pill switch with `18×18` circular white thumb
+//! - `swift_segmented`: recessed segmented control
 //! - `swift_button`: `.borderedProminent`, `.bordered`, `.subtle`, `.destructive`
-//! - `swift_popup_picker`: macOS `Picker(.menu)` (`NSPopUpButton`) with double-chevron `⌃⌄`
-//! - `swift_text_field` & `swift_search_field`: `.roundedBorder` with Apple `2.5px` soft outer Focus Ring
-//! - `SwiftFormCard` & `swift_form_row`: SwiftUI `Form(.grouped)` inset card with `16px`-inset `1px` hairlines
+//! - `swift_popup_picker`: popup picker with double-chevron `⌃⌄`
+//! - `swift_text_field` & `swift_search_field`: rounded border with `2.5px` soft outer Focus Ring
+//! - `SwiftFormCard` & `swift_form_row`: grouped inset card with `16px`-inset `1px` hairlines
 
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Id, Key, Layout, Margin, Order, Pos2, Rect,
@@ -34,7 +34,7 @@ pub struct SwiftButtonSpec<'a> {
     pub enabled: bool,
 }
 
-/// Renders a crisp macOS SwiftUI button (`28px` standard height, `6px` corner radius).
+/// Renders a crisp button (`28px` standard height, `6px` corner radius).
 pub fn swift_button(
     ui: &mut Ui,
     label: &str,
@@ -58,7 +58,7 @@ pub fn swift_button(
     )
 }
 
-/// Renders a macOS SwiftUI button with custom height (e.g. `32px` for Setup CTA buttons).
+/// Renders a button with custom height (e.g. `32px` for Setup CTA buttons).
 pub fn swift_button_spec(ui: &mut Ui, spec: SwiftButtonSpec<'_>, theme: &XcodeTheme) -> bool {
     let SwiftButtonSpec {
         label,
@@ -222,7 +222,7 @@ pub fn swift_icon_btn(
     enabled && resp.clicked()
 }
 
-/// Standard calm macOS drop shadow for context menus, popovers, and modal sheets.
+/// Standard calm drop shadow for context menus, popovers, and modal sheets.
 #[must_use]
 pub const fn macos_popover_shadow(is_dark: bool) -> egui::Shadow {
     egui::Shadow {
@@ -233,7 +233,7 @@ pub const fn macos_popover_shadow(is_dark: bool) -> egui::Shadow {
     }
 }
 
-/// One entry inside a pure minimalist macOS context menu (no header title, no redundant icons).
+/// One entry inside a floating context menu (no header title, no redundant icons).
 pub enum MacMenuEntry<'a> {
     Item {
         id: usize,
@@ -261,7 +261,7 @@ fn pointer_inside_response(ctx: &egui::Context, resp: &egui::Response) -> bool {
         })
 }
 
-/// Renders a clean macOS-style floating context menu (`26px` rows, `8px` separators, full-row accent hover).
+/// Renders a clean floating context menu (`26px` rows, `8px` separators, full-row accent hover).
 /// Pass a negative `min_width` to open upward anchored above `anchor.y`.
 pub fn show_macos_context_menu(
     ctx: &egui::Context,
@@ -400,7 +400,7 @@ pub fn show_macos_context_menu(
     }
 }
 
-/// Renders a centered macOS modal sheet with subtle dimming scrim, title, body, and bottom action row.
+/// Renders a centered modal sheet with subtle dimming scrim, title, body, and bottom action row.
 /// Returns `true` when dismissed via Escape or clicking outside the sheet.
 pub fn show_macos_modal_sheet(
     ctx: &egui::Context,
@@ -487,7 +487,7 @@ pub fn show_macos_modal_sheet(
     dismissed
 }
 
-/// Compact `28×28` Xcode toolbar icon button.
+/// Compact `28×28` toolbar icon button.
 pub fn xcode_toolbar_icon_btn(
     ui: &mut Ui,
     id_salt: &str,
@@ -535,7 +535,7 @@ pub fn xcode_toolbar_icon_btn(
     enabled && resp.clicked()
 }
 
-/// Authentic macOS SwiftUI `Toggle` pill switch (`38×22`, `#007AFF`/`#0A84FF` active track,
+/// Pill toggle switch (`38×22`, `#007AFF`/`#0A84FF` active track,
 /// crisp `18×18` white circular thumb, zero text clutter).
 pub fn swift_toggle(ui: &mut Ui, id_salt: &str, on: bool, enabled: bool, theme: &XcodeTheme) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(38.0, 22.0), Sense::hover());
@@ -585,7 +585,7 @@ pub fn swift_toggle(ui: &mut Ui, id_salt: &str, on: bool, enabled: bool, theme: 
     enabled && resp.clicked()
 }
 
-/// Authentic macOS SwiftUI `Picker(.segmented)` control (`28px` tall, recessed track, floating white/dark thumb).
+/// Segmented control (`28px` tall, recessed track, floating white/dark thumb).
 pub fn swift_segmented(
     ui: &mut Ui,
     id_salt: &str,
@@ -675,8 +675,8 @@ pub fn swift_segmented(
     clicked
 }
 
-/// Authentic macOS `Picker(.menu)` (`NSPopUpButton`) with signature right-side blue/tinted `⌃⌄` badge
-/// and rounded macOS popover menu.
+/// Popup menu picker with right-side tinted `⌃⌄` badge
+/// and rounded popover menu.
 pub fn swift_popup_picker(
     ui: &mut Ui,
     id_salt: &str,
@@ -717,7 +717,7 @@ pub fn swift_popup_picker(
         StrokeKind::Inside,
     );
 
-    // Subtle neutral macOS NSPopUpButton double-chevron pill on the right
+    // Subtle neutral double-chevron pill on the right
     let chev_box = Rect::from_min_size(
         Pos2::new(rect.max.x - 21.0, rect.min.y + 4.0),
         Vec2::new(17.0, 20.0),
@@ -831,8 +831,8 @@ pub struct SwiftTextFieldOut {
     pub lost_focus: bool,
 }
 
-/// Authentic macOS SwiftUI `TextField(.roundedBorder)` (`28px` tall, `6px` radius, uniform `1px`
-/// border, and `2.5px` Apple outer focus ring halo when focused).
+/// Rounded text field (`28px` tall, `6px` radius, uniform `1px`
+/// border, and `2.5px` outer focus ring halo when focused).
 pub fn swift_text_field(
     ui: &mut Ui,
     id_salt: &str,
@@ -905,7 +905,7 @@ pub fn swift_text_field(
     }
 }
 
-/// Xcode / macOS Toolbar rounded search field (`magnifyingglass` + live query + `×` clear button).
+/// Toolbar rounded search field (`magnifyingglass` + live query + `×` clear button).
 pub fn swift_search_field(
     ui: &mut Ui,
     id_salt: &str,
@@ -1005,7 +1005,7 @@ pub const fn grouped_row_corners(idx: usize, total: usize) -> CornerRadius {
     }
 }
 
-/// SwiftUI `Section` header above a grouped form card.
+/// Section header above a grouped form card.
 pub fn swift_section_header(ui: &mut Ui, title: &str, theme: &XcodeTheme) {
     ui.add_space(2.0);
     ui.horizontal(|ui| {
@@ -1020,7 +1020,7 @@ pub fn swift_section_header(ui: &mut Ui, title: &str, theme: &XcodeTheme) {
     ui.add_space(5.0);
 }
 
-/// SwiftUI `Form(.grouped)` inset rounded card container (`10px` radius, `1px` border).
+/// Grouped inset rounded card container (`10px` radius, `1px` border).
 pub fn swift_grouped_card(
     ui: &mut Ui,
     width: f32,
@@ -1131,7 +1131,7 @@ pub fn swift_form_row(
     }
 }
 
-/// Classic 8-spoke Apple macOS `NSProgressIndicator` gear spinner.
+/// 8-spoke activity spinner.
 pub fn paint_swift_spinner(
     ui: &Ui,
     painter: &egui::Painter,
@@ -1161,7 +1161,7 @@ pub fn paint_swift_spinner(
         .request_repaint_after(std::time::Duration::from_millis(45));
 }
 
-/// Smooth SwiftUI horizontal `ProgressView` bar (`fraction: None` = indeterminate glide).
+/// Smooth horizontal progress bar (`fraction: None` = indeterminate glide).
 pub fn paint_swift_progress_bar(
     ui: &Ui,
     painter: &egui::Painter,
@@ -1196,7 +1196,7 @@ pub fn paint_swift_progress_bar(
     }
 }
 
-/// Clean macOS SwiftUI `ContentUnavailableView` empty state with colorful gradient squircle badge
+/// Clean empty state with colorful gradient squircle badge
 /// and optional CTA button.
 pub fn paint_swift_empty_state(
     ui: &mut Ui,

@@ -1,4 +1,4 @@
-//! Minimalist Apple macOS (`macOS Light` / `macOS Dark`) color tokens matching
+//! Light and Dark color tokens matching
 //! `ClashCraft_UI_Redesign.figcraft`.
 
 use egui::Color32;

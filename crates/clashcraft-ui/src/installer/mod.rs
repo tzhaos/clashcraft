@@ -1,4 +1,4 @@
-//! Compact single-screen macOS Installer (`564×328`) & Uninstaller (`564×248`) (`08A/B`).
+//! Compact single-screen Installer (`564×328`) & Uninstaller (`564×248`) (`08A/B`).
 
 pub mod driver;
 pub mod payload;

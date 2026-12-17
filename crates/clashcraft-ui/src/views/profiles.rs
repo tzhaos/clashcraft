@@ -1,4 +1,4 @@
-//! `Subscriptions` (Profiles) view with List & Grid modes and macOS FLIP spring drag-and-drop reordering.
+//! `Subscriptions` (Profiles) view with List & Grid modes and FLIP spring drag-and-drop reordering.
 
 use clashcraft_core::ProfileEntry;
 use egui::{

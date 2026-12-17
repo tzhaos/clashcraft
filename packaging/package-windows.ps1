@@ -1,5 +1,5 @@
 # Builds and packages ClashCraft for Windows (with built-in Mihomo kernel bundled out-of-the-box):
-#   dist/release/ClashCraft-Setup-windows-x64.exe  (Self-contained SwiftUI Direct-EXE Setup + bundled mihomo.exe)
+#   dist/release/ClashCraft-Setup-windows-x64.exe  (Self-contained Direct-EXE Setup + bundled mihomo.exe)
 #   dist/release/ClashCraft-windows-x64-portable.zip (clashcraft.exe + mihomo.exe + portable.txt)
 #   dist/release/ClashCraft-windows-x64.msi        (Enterprise MSI with clashcraft.exe + mihomo.exe)
 #   dist/release/SHA256SUMS.txt
@@ -94,7 +94,7 @@ if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
 Write-Host ">>> Portable ZIP (with built-in Mihomo kernel): $ZipPath"
 
-# 2. Self-Contained SwiftUI Direct-EXE Setup (embeds the complete compressed ZIP bundle into CCSETUP2 Overlay)
+# 2. Self-Contained Direct-EXE Setup (embeds the complete compressed ZIP bundle into CCSETUP2 Overlay)
 $SetupExePath = Join-Path $DistDir "ClashCraft-Setup-windows-$Arch.exe"
 if (Test-Path $SetupExePath) { Remove-Item -Force $SetupExePath }
 $packProc = Start-Process -FilePath $SetupStubExe `
@@ -103,7 +103,7 @@ $packProc = Start-Process -FilePath $SetupStubExe `
 if ($packProc.ExitCode -ne 0 -or -not (Test-Path $SetupExePath)) {
     throw "clashcraft-setup --pack-setup failed (exit code $($packProc.ExitCode))"
 }
-Write-Host ">>> SwiftUI Direct-EXE Setup (with built-in Mihomo kernel + offline Geodata): $SetupExePath"
+Write-Host ">>> Direct-EXE Setup (with built-in Mihomo kernel + offline Geodata): $SetupExePath"
 
 # 3. Optional Enterprise Windows Installer MSI via WiX v4/v5 (bundling clashcraft.exe + mihomo.exe)
 $BuiltArtifacts = @($SetupExePath, $ZipPath)
