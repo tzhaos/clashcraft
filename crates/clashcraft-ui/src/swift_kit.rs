@@ -1209,8 +1209,8 @@ pub fn paint_swift_empty_state(
 ) -> bool {
     let p = ui.painter();
     let cy = rect.center().y - if cta_label.is_some() { 18.0 } else { 4.0 };
-    let badge_r = Rect::from_center_size(Pos2::new(rect.center().x, cy - 26.0), Vec2::splat(48.0));
-    paint_macos_nav_badge(p, badge_r, icon, badge_tone, theme.is_dark, false);
+    let badge_r = Rect::from_center_size(Pos2::new(rect.center().x, cy - 26.0), Vec2::splat(54.0));
+    paint_macos_nav_badge(p, badge_r, icon, badge_tone, theme.is_dark);
 
     let tg = p.layout_no_wrap(title.to_owned(), ui_font(13.5), theme.secondary_label);
     paint_centered_galley(

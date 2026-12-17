@@ -395,26 +395,29 @@ fn render_sidebar_row(
     let (r, resp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active {
-        ui.painter()
-            .rect_filled(r, CornerRadius::same(6), theme.accent);
+        let pill_bg = if theme.is_dark {
+            Color32::from_rgb(0x32, 0x34, 0x3D)
+        } else {
+            Color32::from_rgb(0xDC, 0xDD, 0xE5)
+        };
+        ui.painter().rect_filled(r, CornerRadius::same(7), pill_bg);
     } else if resp.hovered() {
         ui.painter()
-            .rect_filled(r, CornerRadius::same(6), theme.hover_bg);
+            .rect_filled(r, CornerRadius::same(7), theme.hover_bg);
     }
     let (icon, tone) = nav_badge_spec(tab);
-    let text_col = if active { Color32::WHITE } else { theme.label };
+    // 22.8 * (56 / 64) = 19.95px exact squircle tile + unclipped soft bottom shadow
     paint_macos_nav_badge(
         ui.painter(),
-        Rect::from_center_size(Pos2::new(r.min.x + 18.0, r.center().y), Vec2::splat(20.0)),
+        Rect::from_center_size(Pos2::new(r.min.x + 18.0, r.center().y), Vec2::splat(22.8)),
         icon,
         tone,
         theme.is_dark,
-        active,
     );
     let g = ui
         .painter()
-        .layout_no_wrap(tr(tab.label_key()).to_owned(), ui_font(13.0), text_col);
-    paint_centered_galley(ui.painter(), r.min.x + 37.0, r.center().y, g, text_col);
+        .layout_no_wrap(tr(tab.label_key()).to_owned(), ui_font(13.0), theme.label);
+    paint_centered_galley(ui.painter(), r.min.x + 37.0, r.center().y, g, theme.label);
     resp.clicked()
 }
 

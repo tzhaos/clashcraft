@@ -1,8 +1,11 @@
-//! Crisp MIT-licensed Phosphor vector icons (embedded `.svg` assets under `assets/icons/`,
-//! rasterized at HiDPI via `resvg`), authentic macOS Sonoma System Settings colorful gradient
-//! squircle badges, and the embedded `ClashCraft` squircle application icon loader.
+//! Bespoke macOS Sonoma & Xcode vector icon engine for **ClashCraft** (mastered in
+//! `design/ClashCraft_Icon_System.figcraft`, rasterized at HiDPI via `resvg`).
 //!
-//! Icon attribution: Phosphor Icons v2.1.1 (MIT License, see `assets/icons/LICENSE-PHOSPHOR.txt`).
+//! - **Colorful G2 Squircle Badges** (`assets/icons/badges/*.svg`): continuous-curvature `0.60`-smoothed
+//!   superellipse tiles, 3-stop Apple Light/Dark vertical gradients, top specular sheen, subtle inner
+//!   rim, soft ambient drop shadow, and multi-layer translucent foreground glyphs.
+//! - **Xcode SF Monochrome Glyphs** (`assets/icons/sf/*.svg`): uniform `1.55px` optical stroke on a
+//!   `20×20` grid with round caps/joins, hardware-tinted via GPU vertex color.
 
 use std::sync::Arc;
 
@@ -14,10 +17,18 @@ use resvg::usvg;
 use rustc_hash::FxHashMap;
 use tiny_skia::{Pixmap, Transform};
 
-const SF_ICON_CACHE_KEY: &str = "clashcraft_sf_icon_svg_cache";
-const BADGE_ICON_CACHE_KEY: &str = "clashcraft_macos_badge_svg_cache";
+const SF_ICON_CACHE_KEY: &str = "clashcraft_sf_icon_svg_cache_v2";
+const BADGE_ICON_CACHE_KEY: &str = "clashcraft_macos_badge_svg_cache_v2";
 const APP_LOGO_CACHE_KEY: &str = "clashcraft_app_logo_tex";
 const APP_ICON_256_PNG: &[u8] = include_bytes!("../../../assets/app-icon/clashcraft_256.png");
+
+/// Continuous-curvature (`smoothing = 0.60`) rounded-square path for `[4..60] × [4..60]` (`56×56`, `r = 13.4`).
+/// Flat straight middle edges (`23.0..41.0`) with smooth cubic-Bezier G2 corner transitions.
+const SQUIRCLE_TILE_PATH: &str = "M 23.0 4.0 H 41.0 C 51.8 4.0 60.0 12.2 60.0 23.0 V 41.0 C 60.0 51.8 51.8 60.0 41.0 60.0 H 23.0 C 12.2 60.0 4.0 51.8 4.0 41.0 V 23.0 C 4.0 12.2 12.2 4.0 23.0 4.0 Z";
+/// Soft ambient shadow silhouette shifted `+1.4px` down (`[4..60] × [5.4..61.4]`).
+const SQUIRCLE_SHADOW_PATH: &str = "M 23.0 5.4 H 41.0 C 51.8 5.4 60.0 13.6 60.0 24.4 V 42.4 C 60.0 53.2 51.8 61.4 41.0 61.4 H 23.0 C 12.2 61.4 4.0 53.2 4.0 42.4 V 24.4 C 4.0 13.6 12.2 5.4 23.0 5.4 Z";
+/// Inset `0.6px` inner rim path (`[4.6..59.4] × [4.6..59.4]`).
+const SQUIRCLE_RIM_PATH: &str = "M 23.2 4.6 H 40.8 C 51.3 4.6 59.4 12.7 59.4 23.2 V 40.8 C 59.4 51.3 51.3 59.4 40.8 59.4 H 23.2 C 12.7 59.4 4.6 51.3 4.6 40.8 V 23.2 C 4.6 12.7 12.7 4.6 23.2 4.6 Z";
 
 /// Monochrome vector glyphs for Xcode Toolbar, menus, buttons, and SwiftUI forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,68 +104,67 @@ impl SfIcon {
         Self::List,
     ];
 
-    /// Primary outline/bold SVG (white `#FFFFFF` fill for GPU tinting).
+    /// Bespoke `20×20` monochrome SF-style SVG (`#FFFFFF` stroke/fill for GPU tinting).
     #[must_use]
     pub const fn svg(self) -> &'static str {
         match self {
-            Self::SidebarLeft => include_str!("../../../assets/icons/regular/sidebar-simple.svg"),
-            Self::PlayFill => include_str!("../../../assets/icons/fill/play.svg"),
-            Self::StopFill => include_str!("../../../assets/icons/fill/stop.svg"),
-            Self::Gauge => include_str!("../../../assets/icons/regular/gauge.svg"),
-            Self::Network => include_str!("../../../assets/icons/regular/globe.svg"),
-            Self::DocBadge => include_str!("../../../assets/icons/regular/file-text.svg"),
-            Self::Connections => include_str!("../../../assets/icons/regular/arrows-down-up.svg"),
-            Self::Branch => include_str!("../../../assets/icons/regular/git-branch.svg"),
-            Self::Terminal => include_str!("../../../assets/icons/regular/terminal-window.svg"),
-            Self::Gear => include_str!("../../../assets/icons/regular/gear-six.svg"),
-            Self::Bolt => include_str!("../../../assets/icons/regular/lightning.svg"),
-            Self::Refresh => include_str!("../../../assets/icons/regular/arrows-clockwise.svg"),
-            Self::Plus => include_str!("../../../assets/icons/bold/plus.svg"),
-            Self::Trash => include_str!("../../../assets/icons/regular/trash.svg"),
-            Self::Folder => include_str!("../../../assets/icons/regular/folder.svg"),
-            Self::Link => include_str!("../../../assets/icons/regular/link.svg"),
-            Self::Search => include_str!("../../../assets/icons/regular/magnifying-glass.svg"),
-            Self::Xmark => include_str!("../../../assets/icons/bold/x.svg"),
-            Self::Checkmark => include_str!("../../../assets/icons/bold/check.svg"),
-            Self::ChevronRight => include_str!("../../../assets/icons/bold/caret-right.svg"),
-            Self::ChevronDown => include_str!("../../../assets/icons/bold/caret-down.svg"),
-            Self::PopUpChevrons => include_str!("../../../assets/icons/bold/caret-up-down.svg"),
-            Self::Sun => include_str!("../../../assets/icons/regular/sun.svg"),
-            Self::Moon => include_str!("../../../assets/icons/regular/moon.svg"),
-            Self::Shield => include_str!("../../../assets/icons/regular/shield-check.svg"),
-            Self::Copy => include_str!("../../../assets/icons/regular/copy.svg"),
-            Self::Layers => include_str!("../../../assets/icons/regular/stack.svg"),
-            Self::MoreHorizontal => include_str!("../../../assets/icons/bold/dots-three.svg"),
-            Self::Pause => include_str!("../../../assets/icons/fill/pause.svg"),
-            Self::GripVertical => include_str!("../../../assets/icons/bold/dots-six-vertical.svg"),
-            Self::LayoutGrid => include_str!("../../../assets/icons/regular/squares-four.svg"),
-            Self::List => include_str!("../../../assets/icons/regular/list-bullets.svg"),
+            Self::SidebarLeft => include_str!("../../../assets/icons/sf/sidebar-left.svg"),
+            Self::PlayFill => include_str!("../../../assets/icons/sf/play-fill.svg"),
+            Self::StopFill => include_str!("../../../assets/icons/sf/stop-fill.svg"),
+            Self::Gauge => include_str!("../../../assets/icons/sf/gauge.svg"),
+            Self::Network => include_str!("../../../assets/icons/sf/network.svg"),
+            Self::DocBadge => include_str!("../../../assets/icons/sf/doc-badge.svg"),
+            Self::Connections => include_str!("../../../assets/icons/sf/connections.svg"),
+            Self::Branch => include_str!("../../../assets/icons/sf/branch.svg"),
+            Self::Terminal => include_str!("../../../assets/icons/sf/terminal.svg"),
+            Self::Gear => include_str!("../../../assets/icons/sf/gear.svg"),
+            Self::Bolt => include_str!("../../../assets/icons/sf/bolt.svg"),
+            Self::Refresh => include_str!("../../../assets/icons/sf/refresh.svg"),
+            Self::Plus => include_str!("../../../assets/icons/sf/plus.svg"),
+            Self::Trash => include_str!("../../../assets/icons/sf/trash.svg"),
+            Self::Folder => include_str!("../../../assets/icons/sf/folder.svg"),
+            Self::Link => include_str!("../../../assets/icons/sf/link.svg"),
+            Self::Search => include_str!("../../../assets/icons/sf/search.svg"),
+            Self::Xmark => include_str!("../../../assets/icons/sf/xmark.svg"),
+            Self::Checkmark => include_str!("../../../assets/icons/sf/checkmark.svg"),
+            Self::ChevronRight => include_str!("../../../assets/icons/sf/chevron-right.svg"),
+            Self::ChevronDown => include_str!("../../../assets/icons/sf/chevron-down.svg"),
+            Self::PopUpChevrons => include_str!("../../../assets/icons/sf/popup-chevrons.svg"),
+            Self::Sun => include_str!("../../../assets/icons/sf/sun.svg"),
+            Self::Moon => include_str!("../../../assets/icons/sf/moon.svg"),
+            Self::Shield => include_str!("../../../assets/icons/sf/shield.svg"),
+            Self::Copy => include_str!("../../../assets/icons/sf/copy.svg"),
+            Self::Layers => include_str!("../../../assets/icons/sf/layers.svg"),
+            Self::MoreHorizontal => include_str!("../../../assets/icons/sf/more-horizontal.svg"),
+            Self::Pause => include_str!("../../../assets/icons/sf/pause.svg"),
+            Self::GripVertical => include_str!("../../../assets/icons/sf/grip-vertical.svg"),
+            Self::LayoutGrid => include_str!("../../../assets/icons/sf/layout-grid.svg"),
+            Self::List => include_str!("../../../assets/icons/sf/list.svg"),
         }
     }
 
-    /// Solid filled glyph variant paired with macOS System Settings colorful squircle badges.
+    /// Bespoke multi-layer `64×64` foreground SVG designed specifically for macOS squircle badges.
     #[must_use]
-    pub const fn fill_svg(self) -> &'static str {
+    pub const fn badge_artwork_svg(self) -> &'static str {
         match self {
-            Self::Gauge => include_str!("../../../assets/icons/fill/gauge.svg"),
-            Self::Network => include_str!("../../../assets/icons/fill/globe-hemisphere-east.svg"),
-            Self::Layers => include_str!("../../../assets/icons/fill/stack.svg"),
-            Self::Connections => include_str!("../../../assets/icons/bold/arrows-down-up.svg"),
-            Self::Branch => include_str!("../../../assets/icons/fill/git-branch.svg"),
-            Self::Terminal => include_str!("../../../assets/icons/fill/terminal-window.svg"),
-            Self::Gear => include_str!("../../../assets/icons/fill/gear-six.svg"),
-            Self::Shield => include_str!("../../../assets/icons/fill/shield-check.svg"),
-            Self::Bolt => include_str!("../../../assets/icons/fill/lightning.svg"),
-            Self::Folder => include_str!("../../../assets/icons/fill/folder.svg"),
-            Self::DocBadge => include_str!("../../../assets/icons/fill/file-text.svg"),
-            Self::Link => include_str!("../../../assets/icons/fill/link.svg"),
-            Self::Search => include_str!("../../../assets/icons/fill/magnifying-glass.svg"),
-            _ => self.svg(),
+            Self::Gauge => include_str!("../../../assets/icons/badges/overview.svg"),
+            Self::Network => include_str!("../../../assets/icons/badges/nodes.svg"),
+            Self::Layers => include_str!("../../../assets/icons/badges/subscriptions.svg"),
+            Self::Connections => include_str!("../../../assets/icons/badges/connections.svg"),
+            Self::Branch => include_str!("../../../assets/icons/badges/rules.svg"),
+            Self::Terminal => include_str!("../../../assets/icons/badges/logs.svg"),
+            Self::Gear => include_str!("../../../assets/icons/badges/settings.svg"),
+            Self::Shield => include_str!("../../../assets/icons/badges/tun_shield.svg"),
+            Self::Bolt => include_str!("../../../assets/icons/badges/speed_bolt.svg"),
+            Self::Link => include_str!("../../../assets/icons/badges/sys_proxy.svg"),
+            Self::Folder => include_str!("../../../assets/icons/badges/backup.svg"),
+            Self::DocBadge => include_str!("../../../assets/icons/badges/geodata.svg"),
+            _ => include_str!("../../../assets/icons/badges/overview.svg"),
         }
     }
 }
 
-/// Apple macOS Sonoma / Sequoia System Settings semantic squircle badge palettes.
+/// Apple macOS Sonoma / Sequoia semantic 3-stop squircle badge palettes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MacBadgeTone {
     Blue,
@@ -167,24 +177,24 @@ pub enum MacBadgeTone {
 }
 
 impl MacBadgeTone {
-    /// `(top_hex, bottom_hex)` vertical linear gradient stops tuned for macOS Light/Dark.
+    /// `(top_hex, mid_hex, bottom_hex)` 3-stop vertical linear gradient tuned for macOS Light/Dark.
     #[must_use]
-    pub const fn gradient_stops(self, is_dark: bool) -> (&'static str, &'static str) {
+    pub const fn gradient_stops(self, is_dark: bool) -> (&'static str, &'static str, &'static str) {
         match (self, is_dark) {
-            (Self::Blue, false) => ("#2997FF", "#006EE6"),
-            (Self::Blue, true) => ("#38A3FF", "#0A7CFF"),
-            (Self::Cyan, false) => ("#38B6F0", "#0088CC"),
-            (Self::Cyan, true) => ("#54C7FC", "#0B98DB"),
-            (Self::Indigo, false) => ("#7B79F2", "#504EC8"),
-            (Self::Indigo, true) => ("#8886FA", "#5B59DC"),
-            (Self::Green, false) => ("#38DA5C", "#1FB43E"),
-            (Self::Green, true) => ("#42E266", "#27BE48"),
-            (Self::Orange, false) => ("#FFA426", "#EB7A00"),
-            (Self::Orange, true) => ("#FFB340", "#F58600"),
-            (Self::Slate, false) => ("#575C66", "#32363D"),
-            (Self::Slate, true) => ("#686D78", "#41454E"),
-            (Self::Gray, false) => ("#9C9DA6", "#73747D"),
-            (Self::Gray, true) => ("#8F9099", "#65666F"),
+            (Self::Blue, false) => ("#3BB3FF", "#0A82FF", "#005BE6"),
+            (Self::Blue, true) => ("#47BAFF", "#1288FF", "#0062EE"),
+            (Self::Cyan, false) => ("#32DCE0", "#09ACC9", "#007EA3"),
+            (Self::Cyan, true) => ("#42E4E8", "#12B6D4", "#0088AE"),
+            (Self::Indigo, false) => ("#8A88FF", "#605EE8", "#4340BA"),
+            (Self::Indigo, true) => ("#9492FF", "#6967F2", "#4B48C8"),
+            (Self::Green, false) => ("#3EE670", "#1FC44E", "#109836"),
+            (Self::Green, true) => ("#48EE7A", "#26CE56", "#14A43C"),
+            (Self::Orange, false) => ("#FFC13B", "#F7890A", "#D95D00"),
+            (Self::Orange, true) => ("#FFC94D", "#FF9314", "#E36600"),
+            (Self::Slate, false) => ("#5D6372", "#3B3F4A", "#23262E"),
+            (Self::Slate, true) => ("#686F80", "#444956", "#2A2E37"),
+            (Self::Gray, false) => ("#A8ACB8", "#7E828E", "#5A5E6A"),
+            (Self::Gray, true) => ("#B2B6C2", "#868A96", "#626673"),
         }
     }
 }
@@ -194,7 +204,7 @@ struct SfIconCache {
     entries: Arc<Mutex<FxHashMap<(SfIcon, u32), TextureHandle>>>,
 }
 
-type BadgeCacheKey = (SfIcon, MacBadgeTone, bool, bool, u32);
+type BadgeCacheKey = (SfIcon, MacBadgeTone, bool, u32);
 
 #[derive(Clone, Default)]
 struct BadgeIconCache {
@@ -203,7 +213,7 @@ struct BadgeIconCache {
 
 fn snap_rect(rect: Rect, size_pt: f32, ppp: f32) -> (Rect, u32) {
     let ppp = ppp.clamp(1.0, 4.0);
-    let px = (size_pt * ppp).round().clamp(12.0, 192.0) as u32;
+    let px = (size_pt * ppp).round().clamp(12.0, 224.0) as u32;
     let snapped_w = px as f32 / ppp;
     let min_x = ((rect.center().x - snapped_w * 0.5) * ppp).round() / ppp;
     let min_y = ((rect.center().y - snapped_w * 0.5) * ppp).round() / ppp;
@@ -224,24 +234,13 @@ fn extract_svg_inner(svg: &str) -> &str {
         .unwrap_or(after_open)
 }
 
-fn compose_macos_badge_svg(
-    icon: SfIcon,
-    tone: MacBadgeTone,
-    is_dark: bool,
-    selected_ring: bool,
-) -> String {
-    let (top, bottom) = tone.gradient_stops(is_dark);
-    let (ring_col, ring_op) = if selected_ring {
-        ("#FFFFFF", "0.52")
-    } else if is_dark {
-        ("#FFFFFF", "0.14")
-    } else {
-        ("#000000", "0.10")
-    };
-    let inner = extract_svg_inner(icon.fill_svg());
-    // 38 / 256 = 0.1484375; (64 - 38) / 2 = 13 -> matches macOS System Settings 59% glyph ratio.
+fn compose_macos_badge_svg(icon: SfIcon, tone: MacBadgeTone, is_dark: bool) -> String {
+    let (c0, c1, c2) = tone.gradient_stops(is_dark);
+    let sheen_op = if is_dark { "0.22" } else { "0.27" };
+    let shadow_op = if is_dark { "0.30" } else { "0.14" };
+    let inner = extract_svg_inner(icon.badge_artwork_svg());
     format!(
-        r##"<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{top}"/><stop offset="100%" stop-color="{bottom}"/></linearGradient><linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/><stop offset="48%" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="15" ry="15" fill="url(#bg)"/><rect x="1" y="1" width="62" height="62" rx="15" ry="15" fill="url(#gloss)"/><rect x="1.6" y="1.6" width="60.8" height="60.8" rx="14.4" ry="14.4" fill="none" stroke="{ring_col}" stroke-opacity="{ring_op}" stroke-width="1.2"/><g transform="translate(13,14.1) scale(0.1484375)" fill="#000000" fill-opacity="0.16">{inner}</g><g transform="translate(13,13) scale(0.1484375)" fill="#FFFFFF">{inner}</g></svg>"##
+        r##"<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="{c0}"/><stop offset="52%" stop-color="{c1}"/><stop offset="100%" stop-color="{c2}"/></linearGradient><linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="{sheen_op}"/><stop offset="46%" stop-color="#FFFFFF" stop-opacity="0"/></linearGradient></defs><path d="{SQUIRCLE_SHADOW_PATH}" fill="#000000" fill-opacity="{shadow_op}"/><path d="{SQUIRCLE_TILE_PATH}" fill="url(#bg)"/><path d="{SQUIRCLE_TILE_PATH}" fill="url(#sheen)"/><path d="{SQUIRCLE_RIM_PATH}" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1.0"/>{inner}</svg>"##
     )
 }
 
@@ -287,7 +286,7 @@ pub(crate) fn rasterize_svg(svg_str: &str, px: u32) -> Option<ColorImage> {
     ))
 }
 
-/// Paints a monochrome vector glyph inside `rect` hardware-tinted to `color`.
+/// Paints a monochrome Xcode/SF vector glyph inside `rect` hardware-tinted to `color`.
 pub fn paint_sf_icon(painter: &Painter, rect: Rect, icon: SfIcon, color: Color32) {
     let ctx = painter.ctx();
     let size_pt = rect.width().min(rect.height()).max(8.0);
@@ -298,7 +297,7 @@ pub fn paint_sf_icon(painter: &Painter, rect: Rect, icon: SfIcon, color: Color32
         Some(h.id())
     } else if let Some(img) = rasterize_svg(icon.svg(), px) {
         let h = ctx.load_texture(
-            format!("clashcraft_sf_{icon:?}_{px}"),
+            format!("clashcraft_sf2_{icon:?}_{px}"),
             img,
             TextureOptions::LINEAR,
         );
@@ -318,29 +317,27 @@ pub fn paint_sf_icon(painter: &Painter, rect: Rect, icon: SfIcon, color: Color32
     }
 }
 
-/// Paints a macOS Sonoma System Settings-style gradient squircle icon badge with a crisp white
-/// solid glyph, subtle top specular rim, and inset hairline border (cached at HiDPI).
+/// Paints a bespoke macOS Sonoma continuous-curvature gradient squircle badge (cached at HiDPI).
 pub fn paint_macos_nav_badge(
     painter: &Painter,
     rect: Rect,
     icon: SfIcon,
     tone: MacBadgeTone,
     is_dark: bool,
-    selected_ring: bool,
 ) {
     let ctx = painter.ctx();
     let size_pt = rect.width().min(rect.height()).max(12.0);
     let (draw_rect, px) = snap_rect(rect, size_pt, ctx.pixels_per_point());
     let cache_id = Id::NULL.with(BADGE_ICON_CACHE_KEY);
     let cache = ctx.data_mut(|d| d.get_temp_mut_or_default::<BadgeIconCache>(cache_id).clone());
-    let key = (icon, tone, is_dark, selected_ring, px);
+    let key = (icon, tone, is_dark, px);
     let tex_id = if let Some(h) = cache.entries.lock().get(&key) {
         Some(h.id())
     } else {
-        let svg = compose_macos_badge_svg(icon, tone, is_dark, selected_ring);
+        let svg = compose_macos_badge_svg(icon, tone, is_dark);
         if let Some(img) = rasterize_svg(&svg, px) {
             let h = ctx.load_texture(
-                format!("clashcraft_badge_{icon:?}_{tone:?}_{is_dark}_{selected_ring}_{px}"),
+                format!("clashcraft_badge2_{icon:?}_{tone:?}_{is_dark}_{px}"),
                 img,
                 TextureOptions::LINEAR,
             );
@@ -425,16 +422,19 @@ mod tests {
             (SfIcon::Branch, MacBadgeTone::Orange),
             (SfIcon::Terminal, MacBadgeTone::Slate),
             (SfIcon::Gear, MacBadgeTone::Gray),
+            (SfIcon::Shield, MacBadgeTone::Indigo),
+            (SfIcon::Bolt, MacBadgeTone::Orange),
+            (SfIcon::Link, MacBadgeTone::Blue),
+            (SfIcon::Folder, MacBadgeTone::Gray),
+            (SfIcon::DocBadge, MacBadgeTone::Cyan),
         ];
         for (ic, tone) in nav_pairs {
             for is_dark in [false, true] {
-                for ring in [false, true] {
-                    let svg = compose_macos_badge_svg(ic, tone, is_dark, ring);
-                    assert!(
-                        rasterize_svg(&svg, 40).is_some(),
-                        "failed rasterizing badge {ic:?}/{tone:?}"
-                    );
-                }
+                let svg = compose_macos_badge_svg(ic, tone, is_dark);
+                assert!(
+                    rasterize_svg(&svg, 48).is_some(),
+                    "failed rasterizing badge {ic:?}/{tone:?}"
+                );
             }
         }
     }
