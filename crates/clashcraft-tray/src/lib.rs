@@ -114,8 +114,7 @@ pub fn hide_main_window() -> bool {
     }
     #[cfg(windows)]
     {
-        win32::hide_hwnd(hwnd);
-        true
+        win32::hide_hwnd(hwnd)
     }
     #[cfg(not(windows))]
     {
@@ -131,8 +130,7 @@ pub fn show_and_focus_main_window() -> bool {
     }
     #[cfg(windows)]
     {
-        win32::show_and_focus_hwnd(hwnd);
-        true
+        win32::show_and_focus_hwnd(hwnd)
     }
     #[cfg(not(windows))]
     {
@@ -378,6 +376,9 @@ mod win32 {
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
     const GWLP_USERDATA: i32 = -21;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const GW_OWNER: u32 = 4;
 
     const HKEY_CURRENT_USER: Hkey = -2147483647i32 as isize;
     const KEY_READ: u32 = 0x20019;
@@ -527,8 +528,11 @@ mod win32 {
             prc_rect: *const c_void,
         ) -> i32;
         fn ShowWindow(h_wnd: Hwnd, n_cmd_show: i32) -> i32;
+        fn IsWindow(h_wnd: Hwnd) -> i32;
         fn IsIconic(h_wnd: Hwnd) -> i32;
         fn IsWindowVisible(h_wnd: Hwnd) -> i32;
+        fn GetWindow(h_wnd: Hwnd, u_cmd: u32) -> Hwnd;
+        fn GetWindowTextLengthW(h_wnd: Hwnd) -> i32;
         fn GetWindowThreadProcessId(h_wnd: Hwnd, lpdw_process_id: *mut u32) -> u32;
         fn EnumWindows(
             lp_enum_func: unsafe extern "system" fn(Hwnd, Lparam) -> i32,
@@ -689,19 +693,27 @@ mod win32 {
         nid
     }
 
-    pub(super) fn hide_hwnd(hwnd: Hwnd) {
+    pub(super) fn hide_hwnd(hwnd: Hwnd) -> bool {
         unsafe {
+            if IsWindow(hwnd) == 0 {
+                return false;
+            }
             let _ = ShowWindow(hwnd, SW_HIDE);
+            IsWindowVisible(hwnd) == 0
         }
     }
 
-    pub(super) fn show_and_focus_hwnd(hwnd: Hwnd) {
+    pub(super) fn show_and_focus_hwnd(hwnd: Hwnd) -> bool {
         unsafe {
+            if IsWindow(hwnd) == 0 {
+                return false;
+            }
             let _ = ShowWindow(hwnd, SW_SHOW);
             if IsIconic(hwnd) != 0 {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
+            true
         }
     }
 
@@ -715,7 +727,15 @@ mod win32 {
         let mut win_pid = 0u32;
         unsafe {
             let _ = GetWindowThreadProcessId(hwnd, &mut win_pid);
-            if win_pid == state.pid && IsWindowVisible(hwnd) != 0 {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            // Exclude winit's invisible-but-WS_VISIBLE `Winit Thread Event Target` tool window
+            // (WS_EX_TOOLWINDOW + empty title) and any owned helper windows.
+            if win_pid == state.pid
+                && IsWindowVisible(hwnd) != 0
+                && GetWindow(hwnd, GW_OWNER) == 0
+                && (ex_style & WS_EX_TOOLWINDOW) == 0
+                && GetWindowTextLengthW(hwnd) > 0
+            {
                 state.found = hwnd;
                 return 0;
             }

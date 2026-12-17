@@ -715,6 +715,7 @@ dependencies = [
  "image",
  "parking_lot",
  "png",
+ "raw-window-handle",
  "resvg",
  "rfd",
  "rustc-hash 2.1.5",

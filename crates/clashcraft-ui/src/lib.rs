@@ -18,7 +18,7 @@ use std::sync::Arc;
 use clashcraft_core::ProxyMode;
 use clashcraft_tray::{
     ClashTrayHost, TrayAction, TrayVisualState, discover_and_register_current_process_window,
-    hide_main_window, show_and_focus_main_window,
+    hide_main_window, register_main_window_hwnd, show_and_focus_main_window,
 };
 use egui::{
     Context, CursorIcon, Pos2, Rect, ResizeDirection, Sense, Vec2, ViewportBuilder,
@@ -52,6 +52,7 @@ struct ClashCraftEframeApp {
     quit_requested: bool,
     hwnd_registered: bool,
     waker_installed: bool,
+    frames_rendered: u8,
 }
 
 impl ClashCraftEframeApp {
@@ -79,10 +80,22 @@ impl ClashCraftEframeApp {
             quit_requested: false,
             hwnd_registered: false,
             waker_installed: false,
+            frames_rendered: 0,
         }
     }
 
-    fn ensure_runtime_hooks(&mut self, ctx: &Context) {
+    fn ensure_hwnd_registered(&mut self, frame: &eframe::Frame) {
+        if self.hwnd_registered || self.isolated {
+            return;
+        }
+        if register_hwnd_from_window_handle(frame)
+            || discover_and_register_current_process_window().is_some()
+        {
+            self.hwnd_registered = true;
+        }
+    }
+
+    fn ensure_runtime_hooks(&mut self, ctx: &Context, frame: &eframe::Frame) {
         if !self.waker_installed {
             self.waker_installed = true;
             let ctx_cl = ctx.clone();
@@ -97,16 +110,17 @@ impl ClashCraftEframeApp {
             }
         }
 
-        if !self.isolated
-            && !self.hwnd_registered
-            && discover_and_register_current_process_window().is_some()
-        {
-            self.hwnd_registered = true;
-            if self.pending_hide_on_start {
+        self.ensure_hwnd_registered(frame);
+        // Wait until after the first painted frame so `eframe::post_rendering`'s initial
+        // `window.set_visible(true)` does not immediately unhide a silent start.
+        if !self.isolated && self.pending_hide_on_start {
+            if self.frames_rendered >= 1 {
                 self.pending_hide_on_start = false;
-                if hide_main_window() {
-                    self.window_hidden = true;
-                }
+                self.window_hidden = true;
+                let _ = hide_main_window();
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            } else {
+                ctx.request_repaint();
             }
         }
     }
@@ -166,6 +180,7 @@ impl ClashCraftEframeApp {
             }
             let _ = show_and_focus_main_window();
             self.window_hidden = false;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
             for batch in batches {
@@ -192,6 +207,7 @@ impl ClashCraftEframeApp {
                 TrayAction::ShowMainWindow => {
                     let _ = show_and_focus_main_window();
                     self.window_hidden = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
@@ -207,6 +223,7 @@ impl ClashCraftEframeApp {
                     if !cur && !self.host.can_use_tun() {
                         let _ = show_and_focus_main_window();
                         self.window_hidden = false;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     }
                     self.host.toggle_tun(!cur);
                 }
@@ -248,7 +265,12 @@ impl ClashCraftEframeApp {
         }
     }
 
-    fn handle_close_or_hide(&mut self, ctx: &Context, custom_close_clicked: bool) {
+    fn handle_close_or_hide(
+        &mut self,
+        ctx: &Context,
+        frame: &eframe::Frame,
+        custom_close_clicked: bool,
+    ) {
         let os_close = ctx.input(|i| i.viewport().close_requested());
         if !os_close && !custom_close_clicked {
             return;
@@ -258,12 +280,10 @@ impl ClashCraftEframeApp {
             if os_close {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
-            let _ = discover_and_register_current_process_window();
-            if hide_main_window() {
-                self.window_hidden = true;
-            } else {
-                ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-            }
+            self.ensure_hwnd_registered(frame);
+            self.window_hidden = true;
+            let _ = hide_main_window();
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         } else {
             self.quit_requested = true;
             self.host.shutdown_and_restore();
@@ -275,11 +295,9 @@ impl ClashCraftEframeApp {
 }
 
 impl eframe::App for ClashCraftEframeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        ensure_fonts_installed(&ctx);
-        self.ensure_runtime_hooks(&ctx);
-        self.poll_ipc_and_tray(&ctx);
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.ensure_runtime_hooks(ctx, frame);
+        self.poll_ipc_and_tray(ctx);
 
         let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let visible = !self.window_hidden && !is_minimized;
@@ -298,9 +316,18 @@ impl eframe::App for ClashCraftEframeApp {
         if let Some(ref tray) = self.tray {
             tray.update_state(self.build_tray_visual_state());
         }
-        if self.single_instance.is_some() {
+        if self.single_instance.is_some() || self.window_hidden {
             ctx.request_repaint_after(std::time::Duration::from_millis(350));
         }
+        self.handle_close_or_hide(ctx, frame, false);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.quit_requested {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        ensure_fonts_installed(&ctx);
 
         let is_dark = self.resolve_is_dark(&ctx);
         let want_theme = if is_dark {
@@ -329,8 +356,26 @@ impl eframe::App for ClashCraftEframeApp {
                 handle_frameless_resize_borders(&ctx, ui);
             });
 
-        self.handle_close_or_hide(&ctx, shell_out.request_close_window);
+        if shell_out.request_close_window {
+            self.handle_close_or_hide(&ctx, frame, true);
+        }
+        self.frames_rendered = self.frames_rendered.saturating_add(1);
     }
+}
+
+fn register_hwnd_from_window_handle(source: &impl raw_window_handle::HasWindowHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(handle) = source.window_handle()
+            && let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            register_main_window_hwnd(win32.hwnd.get());
+            return true;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = source;
+    false
 }
 
 fn handle_frameless_resize_borders(ctx: &Context, ui: &mut egui::Ui) {
@@ -338,8 +383,8 @@ fn handle_frameless_resize_borders(ctx: &Context, ui: &mut egui::Ui) {
         return;
     }
     let r = ui.max_rect();
-    let b = 5.0;
-    let c = 10.0;
+    let b = 4.0;
+    let c = 6.0;
     let zones: [(&str, Rect, ResizeDirection, CursorIcon); 8] = [
         (
             "rz_nw",
@@ -432,8 +477,17 @@ pub fn run_clashcraft_app(opts: ClashLaunchOptions) -> eframe::Result {
         ..eframe::NativeOptions::default()
     };
     clamp_wgpu_setup_device_limits(&mut native_opts.wgpu_options.wgpu_setup);
-    let app = ClashCraftEframeApp::new(opts);
-    eframe::run_native("ClashCraft", native_opts, Box::new(move |_cc| Ok(Box::new(app))))
+    let mut app = ClashCraftEframeApp::new(opts);
+    eframe::run_native(
+        "ClashCraft",
+        native_opts,
+        Box::new(move |cc| {
+            if !app.isolated && register_hwnd_from_window_handle(cc) {
+                app.hwnd_registered = true;
+            }
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 #[cfg(test)]
