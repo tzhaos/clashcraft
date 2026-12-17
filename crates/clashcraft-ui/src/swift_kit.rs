@@ -14,7 +14,7 @@ use egui::{
 };
 
 use crate::fonts::{paint_centered_galley, paint_galley_in_rect, ui_font};
-use crate::icons::{SfIcon, paint_sf_icon};
+use crate::icons::{MacBadgeTone, SfIcon, paint_macos_nav_badge, paint_sf_icon};
 use crate::xcode_theme::{XcodeTheme, alpha_tint};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +252,15 @@ pub enum MacMenuOutcome {
     Clicked(usize),
 }
 
+fn pointer_inside_response(ctx: &egui::Context, resp: &egui::Response) -> bool {
+    let rect = resp.rect;
+    resp.contains_pointer()
+        || ctx.input(|i| {
+            i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+                || i.pointer.latest_pos().is_some_and(|p| rect.contains(p))
+        })
+}
+
 /// Renders a clean macOS-style floating context menu (`26px` rows, `8px` separators, full-row accent hover).
 /// Pass a negative `min_width` to open upward anchored above `anchor.y`.
 pub fn show_macos_context_menu(
@@ -294,6 +303,7 @@ pub fn show_macos_context_menu(
     let mut clicked = None;
     let area_resp = egui::Area::new(id)
         .order(Order::Foreground)
+        .movable(false)
         .fade_in(false)
         .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
@@ -383,7 +393,7 @@ pub fn show_macos_context_menu(
     }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
     let any_press = ctx.input(|i| i.pointer.any_pressed());
-    if esc || (any_press && !area_resp.response.hovered()) {
+    if esc || (any_press && !pointer_inside_response(ctx, &area_resp.response)) {
         MacMenuOutcome::Closed
     } else {
         MacMenuOutcome::Open
@@ -424,6 +434,7 @@ pub fn show_macos_modal_sheet(
     let inner_w = width - 40.0;
     egui::Area::new(id.with("sheet"))
         .order(Order::Foreground)
+        .movable(false)
         .fade_in(false)
         .pivot(egui::Align2::CENTER_CENTER)
         .fixed_pos(bounds.center())
@@ -734,9 +745,17 @@ pub fn swift_popup_picker(
 
     let mut picked = None;
     if is_open {
-        let menu_pos = Pos2::new(rect.min.x, rect.max.y + 4.0);
+        let screen = ui.ctx().content_rect();
+        let est_h = (options.len() as f32) * 28.0 + 10.0;
+        let menu_y = if rect.max.y + 4.0 + est_h > screen.max.y - 8.0 {
+            (rect.min.y - 4.0 - est_h).max(screen.min.y + 8.0)
+        } else {
+            rect.max.y + 4.0
+        };
+        let menu_pos = Pos2::new(rect.min.x, menu_y);
         let area_resp = egui::Area::new(pop_id.with("area"))
-            .order(Order::Foreground)
+            .order(Order::Tooltip)
+            .movable(false)
             .fade_in(false)
             .fixed_pos(menu_pos)
             .show(ui.ctx(), |ui| {
@@ -796,8 +815,8 @@ pub fn swift_popup_picker(
 
         let esc = ui.ctx().input(|i| i.key_pressed(Key::Escape));
         let outside = ui.ctx().input(|i| i.pointer.any_pressed())
-            && !resp.hovered()
-            && !area_resp.response.hovered();
+            && !pointer_inside_response(ui.ctx(), &resp)
+            && !pointer_inside_response(ui.ctx(), &area_resp.response);
         if picked.is_some() || esc || outside {
             ui.ctx().data_mut(|d| d.insert_temp(pop_id, false));
         }
@@ -1177,49 +1196,35 @@ pub fn paint_swift_progress_bar(
     }
 }
 
-/// Clean macOS SwiftUI `ContentUnavailableView` empty state with SF symbol medallion and optional CTA.
+/// Clean macOS SwiftUI `ContentUnavailableView` empty state with colorful gradient squircle badge
+/// and optional CTA button.
 pub fn paint_swift_empty_state(
     ui: &mut Ui,
     rect: Rect,
     icon: SfIcon,
+    badge_tone: MacBadgeTone,
     title: &str,
-    description: &str,
     cta_label: Option<&str>,
     theme: &XcodeTheme,
 ) -> bool {
     let p = ui.painter();
-    let cy = rect.center().y - if cta_label.is_some() { 20.0 } else { 6.0 };
-    let badge_r = Rect::from_center_size(Pos2::new(rect.center().x, cy - 30.0), Vec2::splat(52.0));
-    p.rect_filled(badge_r, CornerRadius::same(14), theme.segmented_track);
-    paint_sf_icon(p, badge_r.shrink(13.0), icon, theme.secondary_label);
+    let cy = rect.center().y - if cta_label.is_some() { 18.0 } else { 4.0 };
+    let badge_r = Rect::from_center_size(Pos2::new(rect.center().x, cy - 26.0), Vec2::splat(48.0));
+    paint_macos_nav_badge(p, badge_r, icon, badge_tone, theme.is_dark, false);
 
-    let tg = p.layout_no_wrap(title.to_owned(), ui_font(14.5), theme.label);
+    let tg = p.layout_no_wrap(title.to_owned(), ui_font(13.5), theme.secondary_label);
     paint_centered_galley(
         p,
         rect.center().x - tg.size().x * 0.5,
-        cy + 14.0,
+        cy + 16.0,
         tg,
-        theme.label,
+        theme.secondary_label,
     );
-
-    if !description.is_empty() {
-        let dg = p.layout(
-            description.to_owned(),
-            ui_font(12.0),
-            theme.secondary_label,
-            (rect.width() - 80.0).clamp(180.0, 440.0),
-        );
-        p.galley(
-            Pos2::new(rect.center().x - dg.size().x * 0.5, cy + 30.0),
-            dg,
-            theme.secondary_label,
-        );
-    }
 
     let mut clicked = false;
     if let Some(cta) = cta_label {
         let btn_area = Rect::from_center_size(
-            Pos2::new(rect.center().x, cy + 74.0),
+            Pos2::new(rect.center().x, cy + 52.0),
             Vec2::new(220.0, 32.0),
         );
         ui.scope_builder(UiBuilder::new().max_rect(btn_area), |ui| {
@@ -1228,8 +1233,8 @@ pub fn paint_swift_empty_state(
                     ui,
                     cta,
                     SwiftButtonStyle::Prominent,
-                    None,
-                    128.0,
+                    Some(SfIcon::Plus),
+                    96.0,
                     true,
                     theme,
                 ) {

@@ -6,8 +6,9 @@ use egui::{CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, ScrollArea, Sens
 
 use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, sanitize_display_name, ui_font};
 use crate::i18n::tr;
+use crate::icons::{MacBadgeTone, SfIcon};
 use crate::session::{ActiveContextMenu, ClashPanelHost, ProxySortMode};
-use crate::swift_kit::paint_swift_spinner;
+use crate::swift_kit::{paint_swift_empty_state, paint_swift_spinner};
 use crate::views::PROXY_GROUP_LIST_WIDTH;
 use crate::xcode_theme::XcodeTheme;
 
@@ -48,17 +49,14 @@ pub fn show_proxies_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTh
         .collect();
 
     if visible_groups.is_empty() {
-        let g = ui.painter().layout_no_wrap(
-            tr("No proxy nodes").to_owned(),
-            ui_font(13.0),
-            theme.tertiary_label,
-        );
-        paint_centered_galley(
-            ui.painter(),
-            full.center().x - g.size().x * 0.5,
-            full.center().y,
-            g,
-            theme.tertiary_label,
+        paint_swift_empty_state(
+            ui,
+            full,
+            SfIcon::Network,
+            MacBadgeTone::Cyan,
+            tr("No proxy nodes"),
+            None,
+            theme,
         );
         return;
     }

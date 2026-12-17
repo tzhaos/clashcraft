@@ -8,11 +8,11 @@ use egui::{
 
 use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, ui_font};
 use crate::i18n::{format_quota, format_relative_time, tr, tr_fmt};
-use crate::icons::{SfIcon, paint_sf_icon};
+use crate::icons::{MacBadgeTone, SfIcon, paint_sf_icon};
 use crate::session::{ActiveContextMenu, AddSubscriptionDialogState, ClashPanelHost};
 use crate::swift_kit::{
-    SwiftButtonStyle, grouped_row_corners, paint_swift_progress_bar, swift_button,
-    swift_grouped_card, swift_icon_btn,
+    grouped_row_corners, paint_swift_empty_state, paint_swift_progress_bar, swift_grouped_card,
+    swift_icon_btn,
 };
 use crate::views::swift_detail_scroll;
 use crate::xcode_theme::XcodeTheme;
@@ -32,28 +32,17 @@ struct ProfileListOut {
 pub fn show_profiles_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
     if host.profiles.is_empty() {
         let full = ui.max_rect();
-        let box_r = Rect::from_center_size(full.center(), Vec2::new(220.0, 80.0));
-        ui.scope_builder(UiBuilder::new().max_rect(box_r), |ui| {
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    egui::RichText::new(tr("No subscriptions"))
-                        .font(ui_font(13.0))
-                        .color(theme.tertiary_label),
-                );
-                ui.add_space(12.0);
-                if swift_button(
-                    ui,
-                    tr("Import"),
-                    SwiftButtonStyle::Prominent,
-                    Some(SfIcon::Plus),
-                    88.0,
-                    true,
-                    theme,
-                ) {
-                    host.add_sub_dialog = Some(AddSubscriptionDialogState::default());
-                }
-            });
-        });
+        if paint_swift_empty_state(
+            ui,
+            full,
+            SfIcon::Layers,
+            MacBadgeTone::Indigo,
+            tr("No subscriptions"),
+            Some(tr("Import")),
+            theme,
+        ) {
+            host.add_sub_dialog = Some(AddSubscriptionDialogState::default());
+        }
         return;
     }
 

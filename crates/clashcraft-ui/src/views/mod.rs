@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 
 use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, sanitize_display_name, ui_font, ui_font_bold};
 use crate::i18n::tr;
-use crate::icons::{SfIcon, paint_app_logo, paint_sf_icon};
+use crate::icons::{MacBadgeTone, SfIcon, paint_app_logo, paint_macos_nav_badge, paint_sf_icon};
 use crate::session::{
     ActiveContextMenu, AddSubscriptionDialogState, ClashPanelHost, ClashViewTab,
     EditProfileDialogState, EditRuleDialogState, ProxyEnvShell, ProxySortMode, RULE_TYPE_OPTIONS,
@@ -257,15 +257,15 @@ pub fn show_clashcraft_workbench(
     out
 }
 
-fn nav_icon(tab: ClashViewTab) -> SfIcon {
+fn nav_badge_spec(tab: ClashViewTab) -> (SfIcon, MacBadgeTone) {
     match tab {
-        ClashViewTab::Overview => SfIcon::Gauge,
-        ClashViewTab::Proxies => SfIcon::Network,
-        ClashViewTab::Profiles => SfIcon::Layers,
-        ClashViewTab::Connections => SfIcon::Connections,
-        ClashViewTab::Rules => SfIcon::Branch,
-        ClashViewTab::Logs => SfIcon::Terminal,
-        ClashViewTab::Settings => SfIcon::Gear,
+        ClashViewTab::Overview => (SfIcon::Gauge, MacBadgeTone::Blue),
+        ClashViewTab::Proxies => (SfIcon::Network, MacBadgeTone::Cyan),
+        ClashViewTab::Profiles => (SfIcon::Layers, MacBadgeTone::Indigo),
+        ClashViewTab::Connections => (SfIcon::Connections, MacBadgeTone::Green),
+        ClashViewTab::Rules => (SfIcon::Branch, MacBadgeTone::Orange),
+        ClashViewTab::Logs => (SfIcon::Terminal, MacBadgeTone::Slate),
+        ClashViewTab::Settings => (SfIcon::Gear, MacBadgeTone::Gray),
     }
 }
 
@@ -401,22 +401,20 @@ fn render_sidebar_row(
         ui.painter()
             .rect_filled(r, CornerRadius::same(6), theme.hover_bg);
     }
-    let icon_col = if active {
-        Color32::WHITE
-    } else {
-        theme.secondary_label
-    };
+    let (icon, tone) = nav_badge_spec(tab);
     let text_col = if active { Color32::WHITE } else { theme.label };
-    paint_sf_icon(
+    paint_macos_nav_badge(
         ui.painter(),
-        Rect::from_center_size(Pos2::new(r.min.x + 18.0, r.center().y), Vec2::splat(15.5)),
-        nav_icon(tab),
-        icon_col,
+        Rect::from_center_size(Pos2::new(r.min.x + 18.0, r.center().y), Vec2::splat(20.0)),
+        icon,
+        tone,
+        theme.is_dark,
+        active,
     );
     let g = ui
         .painter()
         .layout_no_wrap(tr(tab.label_key()).to_owned(), ui_font(13.0), text_col);
-    paint_centered_galley(ui.painter(), r.min.x + 34.0, r.center().y, g, text_col);
+    paint_centered_galley(ui.painter(), r.min.x + 37.0, r.center().y, g, text_col);
     resp.clicked()
 }
 
@@ -963,6 +961,7 @@ fn render_active_context_menu(
                 }
                 MacMenuOutcome::Clicked(1) => {
                     ctx.copy_text(node.clone());
+                    host.push_toast(ToastTone::Success, Some("copy"), tr("Copied"));
                     host.active_menu = None;
                 }
                 MacMenuOutcome::Clicked(2) => {
@@ -1026,6 +1025,7 @@ fn render_active_context_menu(
                 MacMenuOutcome::Clicked(2) => {
                     if let Some(u) = prof.url {
                         ctx.copy_text(u);
+                        host.push_toast(ToastTone::Success, Some("copy"), tr("Copied"));
                     }
                     host.active_menu = None;
                 }
@@ -1147,6 +1147,7 @@ fn render_active_context_menu(
                 }
                 MacMenuOutcome::Clicked(3) => {
                     ctx.copy_text(target_host.clone());
+                    host.push_toast(ToastTone::Success, Some("copy"), tr("Copied"));
                     host.active_menu = None;
                 }
                 MacMenuOutcome::Clicked(4) => {
@@ -1242,6 +1243,7 @@ fn render_active_context_menu(
             match show_macos_context_menu(ctx, menu_id, *anchor, bounds, 144.0, &entries, theme) {
                 MacMenuOutcome::Clicked(0) => {
                     ctx.copy_text(line_text.clone());
+                    host.push_toast(ToastTone::Success, Some("copy"), tr("Copied"));
                     host.active_menu = None;
                 }
                 MacMenuOutcome::Clicked(1) => {

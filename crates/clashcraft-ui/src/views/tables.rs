@@ -8,9 +8,12 @@ use egui::{
 
 use crate::fonts::{layout_ellipsis, mono_font, paint_centered_galley, ui_font};
 use crate::i18n::{format_bytes, tr};
-use crate::icons::{SfIcon, paint_sf_icon};
+use crate::icons::{MacBadgeTone, SfIcon, paint_sf_icon};
 use crate::session::{ActiveContextMenu, ClashPanelHost, RulesSubTab};
-use crate::swift_kit::{SwiftButtonStyle, grouped_row_corners, swift_button, swift_grouped_card, swift_toggle};
+use crate::swift_kit::{
+    SwiftButtonStyle, grouped_row_corners, paint_swift_empty_state, swift_button,
+    swift_grouped_card, swift_toggle,
+};
 use crate::views::swift_detail_scroll;
 use crate::xcode_theme::XcodeTheme;
 
@@ -100,17 +103,14 @@ pub fn show_connections_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &Xco
 
     ui.scope_builder(UiBuilder::new().max_rect(body_r), |ui| {
         if rows.is_empty() {
-            let g = ui.painter().layout_no_wrap(
-                tr("No active connections").to_owned(),
-                ui_font(13.0),
-                theme.tertiary_label,
-            );
-            paint_centered_galley(
-                ui.painter(),
-                body_r.center().x - g.size().x * 0.5,
-                body_r.center().y,
-                g,
-                theme.tertiary_label,
+            paint_swift_empty_state(
+                ui,
+                body_r,
+                SfIcon::Connections,
+                MacBadgeTone::Green,
+                tr("No active connections"),
+                None,
+                theme,
             );
             return;
         }
@@ -261,17 +261,14 @@ fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeThem
     let rules = host.settings.custom_rules.clone();
     if rules.is_empty() {
         let full = ui.max_rect();
-        let g = ui.painter().layout_no_wrap(
-            tr("No custom rules").to_owned(),
-            ui_font(13.0),
-            theme.tertiary_label,
-        );
-        paint_centered_galley(
-            ui.painter(),
-            full.center().x - g.size().x * 0.5,
-            full.center().y,
-            g,
-            theme.tertiary_label,
+        paint_swift_empty_state(
+            ui,
+            full,
+            SfIcon::Branch,
+            MacBadgeTone::Orange,
+            tr("No custom rules"),
+            None,
+            theme,
         );
         return;
     }
@@ -465,17 +462,14 @@ fn show_all_rules(ui: &mut Ui, host: &ClashPanelHost, theme: &XcodeTheme) {
     let body_r = Rect::from_min_max(Pos2::new(full.min.x, hdr_r.max.y), full.max);
     ui.scope_builder(UiBuilder::new().max_rect(body_r), |ui| {
         if rows.is_empty() {
-            let g = ui.painter().layout_no_wrap(
-                tr("No rules").to_owned(),
-                ui_font(13.0),
-                theme.tertiary_label,
-            );
-            paint_centered_galley(
-                ui.painter(),
-                body_r.center().x - g.size().x * 0.5,
-                body_r.center().y,
-                g,
-                theme.tertiary_label,
+            paint_swift_empty_state(
+                ui,
+                body_r,
+                SfIcon::Branch,
+                MacBadgeTone::Orange,
+                tr("No rules"),
+                None,
+                theme,
             );
             return;
         }
@@ -542,17 +536,14 @@ pub fn show_logs_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme
         .collect();
 
     if rows.is_empty() {
-        let g = ui.painter().layout_no_wrap(
-            tr("No logs").to_owned(),
-            ui_font(13.0),
-            theme.tertiary_label,
-        );
-        paint_centered_galley(
-            ui.painter(),
-            full.center().x - g.size().x * 0.5,
-            full.center().y,
-            g,
-            theme.tertiary_label,
+        paint_swift_empty_state(
+            ui,
+            full,
+            SfIcon::Terminal,
+            MacBadgeTone::Slate,
+            tr("No logs"),
+            None,
+            theme,
         );
         return;
     }
