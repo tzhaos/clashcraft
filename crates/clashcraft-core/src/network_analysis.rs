@@ -231,6 +231,19 @@ struct ProxyProbeResult {
 /// Runs the full layered diagnosis synchronously (call from a worker thread in GUI).
 #[must_use]
 pub fn run_network_diagnosis(input: &DiagnosisInput) -> DiagnosisReport {
+    run_network_diagnosis_with_progress(input, |_| {})
+}
+
+/// Runs the full layered diagnosis while streaming each completed [`DiagnosisCheck`]
+/// to `on_check` as probes finish across concurrent layers.
+#[must_use]
+pub fn run_network_diagnosis_with_progress<F>(
+    input: &DiagnosisInput,
+    on_check: F,
+) -> DiagnosisReport
+where
+    F: Fn(DiagnosisCheck) + Sync,
+{
     let started = Instant::now();
     let mut signals = ProbeSignals {
         mode: input.settings.mode,
@@ -240,9 +253,9 @@ pub fn run_network_diagnosis(input: &DiagnosisInput) -> DiagnosisReport {
     let mut checks = Vec::new();
 
     // Layer 1: Local core & system proxy checks (fast, < 350ms)
-    let client = probe_core(input, &mut signals, &mut checks);
-    probe_system_proxy(input, &mut signals, &mut checks);
-    probe_subscription_metadata(input, &mut signals, &mut checks);
+    let client = probe_core(input, &mut signals, &mut checks, &on_check);
+    probe_system_proxy(input, &mut signals, &mut checks, &on_check);
+    probe_subscription_metadata(input, &mut signals, &mut checks, &on_check);
 
     let endpoints = input
         .profile_yaml_path
@@ -252,19 +265,26 @@ pub fn run_network_diagnosis(input: &DiagnosisInput) -> DiagnosisReport {
     let test_url = validate_latency_test_url(&input.settings.latency_test_url)
         .unwrap_or_else(|_| DEFAULT_DELAY_URL.to_owned());
 
-    // Layers 2 & 3 run concurrently
+    // Layers 2 & 3 run concurrently, streaming individual check completions as they arrive.
     let (direct_res, proxy_res) = std::thread::scope(|s| {
-        let h_direct = s.spawn(probe_direct_network);
-        let h_proxy = s.spawn(|| {
+        let on_ref = &on_check;
+        let h_direct = s.spawn(move || probe_direct_network(on_ref));
+        let h_proxy = s.spawn(move || {
             if let Some(ref api) = client {
-                probe_proxy_nodes(api, &test_url, input.primary_group.as_deref(), &endpoints)
+                probe_proxy_nodes(
+                    api,
+                    &test_url,
+                    input.primary_group.as_deref(),
+                    &endpoints,
+                    on_ref,
+                )
             } else {
-                skipped_proxy_result()
+                skipped_proxy_result(on_ref)
             }
         });
         (
             h_direct.join().unwrap_or_else(|_| empty_direct_result()),
-            h_proxy.join().unwrap_or_else(|_| skipped_proxy_result()),
+            h_proxy.join().unwrap_or_else(|_| skipped_proxy_result(on_ref)),
         )
     });
 
@@ -307,10 +327,20 @@ fn merge_proxy_signals(
     signals.raw_tcp_tested = res.raw_tcp_tested;
 }
 
-fn probe_core(
+fn push_check<F: Fn(DiagnosisCheck)>(
+    checks: &mut Vec<DiagnosisCheck>,
+    on_check: &F,
+    chk: DiagnosisCheck,
+) {
+    on_check(chk.clone());
+    checks.push(chk);
+}
+
+fn probe_core<F: Fn(DiagnosisCheck)>(
     input: &DiagnosisInput,
     signals: &mut ProbeSignals,
     checks: &mut Vec<DiagnosisCheck>,
+    on_check: &F,
 ) -> Option<ClashApiClient> {
     let port = input.settings.mixed_port;
     let port_open = wait_for_local_port(port, Duration::from_millis(250));
@@ -337,32 +367,41 @@ fn probe_core(
         (true, false) => (CheckStatus::Warn, format!("{version_label} · :{port} closed")),
         (false, _) => (CheckStatus::Fail, "Stopped".to_owned()),
     };
-    checks.push(DiagnosisCheck {
-        id: "core".to_owned(),
-        layer: "local".to_owned(),
-        title_key: "Core & Local Port".to_owned(),
-        status,
-        latency_ms: None,
-        detail,
-    });
+    push_check(
+        checks,
+        on_check,
+        DiagnosisCheck {
+            id: "core".to_owned(),
+            layer: "local".to_owned(),
+            title_key: "Core & Local Port".to_owned(),
+            status,
+            latency_ms: None,
+            detail,
+        },
+    );
     live_client
 }
 
-fn probe_system_proxy(
+fn probe_system_proxy<F: Fn(DiagnosisCheck)>(
     input: &DiagnosisInput,
     signals: &mut ProbeSignals,
     checks: &mut Vec<DiagnosisCheck>,
+    on_check: &F,
 ) {
     if input.skip_os_proxy {
         signals.sys_proxy_active = input.settings.system_proxy_enabled;
-        checks.push(DiagnosisCheck {
-            id: "system_proxy".to_owned(),
-            layer: "local".to_owned(),
-            title_key: "System Proxy & Route".to_owned(),
-            status: CheckStatus::Skipped,
-            latency_ms: None,
-            detail: "Isolated".to_owned(),
-        });
+        push_check(
+            checks,
+            on_check,
+            DiagnosisCheck {
+                id: "system_proxy".to_owned(),
+                layer: "local".to_owned(),
+                title_key: "System Proxy & Route".to_owned(),
+                status: CheckStatus::Skipped,
+                latency_ms: None,
+                detail: "Isolated".to_owned(),
+            },
+        );
         return;
     }
 
@@ -400,31 +439,40 @@ fn probe_system_proxy(
         (CheckStatus::Warn, "Off".to_owned())
     };
 
-    checks.push(DiagnosisCheck {
-        id: "system_proxy".to_owned(),
-        layer: "local".to_owned(),
-        title_key: "System Proxy & Route".to_owned(),
-        status,
-        latency_ms: None,
-        detail,
-    });
+    push_check(
+        checks,
+        on_check,
+        DiagnosisCheck {
+            id: "system_proxy".to_owned(),
+            layer: "local".to_owned(),
+            title_key: "System Proxy & Route".to_owned(),
+            status,
+            latency_ms: None,
+            detail,
+        },
+    );
 }
 
-fn probe_subscription_metadata(
+fn probe_subscription_metadata<F: Fn(DiagnosisCheck)>(
     input: &DiagnosisInput,
     signals: &mut ProbeSignals,
     checks: &mut Vec<DiagnosisCheck>,
+    on_check: &F,
 ) {
     let Some(ref prof) = input.active_profile else {
         signals.profile_missing = true;
-        checks.push(DiagnosisCheck {
-            id: "subscription".to_owned(),
-            layer: "subscription".to_owned(),
-            title_key: "Active Subscription".to_owned(),
-            status: CheckStatus::Fail,
-            latency_ms: None,
-            detail: "None".to_owned(),
-        });
+        push_check(
+            checks,
+            on_check,
+            DiagnosisCheck {
+                id: "subscription".to_owned(),
+                layer: "subscription".to_owned(),
+                title_key: "Active Subscription".to_owned(),
+                status: CheckStatus::Fail,
+                latency_ms: None,
+                detail: "None".to_owned(),
+            },
+        );
         return;
     };
     signals.profile_id = Some(prof.id.clone());
@@ -455,14 +503,18 @@ fn probe_subscription_metadata(
         )
     };
 
-    checks.push(DiagnosisCheck {
-        id: "subscription".to_owned(),
-        layer: "subscription".to_owned(),
-        title_key: "Active Subscription".to_owned(),
-        status,
-        latency_ms: None,
-        detail,
-    });
+    push_check(
+        checks,
+        on_check,
+        DiagnosisCheck {
+            id: "subscription".to_owned(),
+            layer: "subscription".to_owned(),
+            title_key: "Active Subscription".to_owned(),
+            status,
+            latency_ms: None,
+            detail,
+        },
+    );
 }
 
 fn build_direct_agent(timeout_ms: u64, max_redirects: u32) -> ureq::Agent {
@@ -493,80 +545,120 @@ fn empty_direct_result() -> DirectNetResult {
     }
 }
 
-fn probe_direct_network() -> DirectNetResult {
+fn probe_direct_network<F: Fn(DiagnosisCheck) + Sync>(on_check: &F) -> DirectNetResult {
     let (dns_out, captive_out, https_out) = std::thread::scope(|s| {
-        let h_dns = s.spawn(run_dns_probe);
-        let h_cap = s.spawn(run_captive_probe);
-        let h_https = s.spawn(run_direct_https_probe);
-        (
-            h_dns.join().unwrap_or((false, false, None, "Error".to_owned())),
-            h_cap.join().unwrap_or((None, None)),
-            h_https.join().unwrap_or((true, false, None, None, "Error".to_owned())),
-        )
+        let h_dns = s.spawn(move || {
+            let (dns_failed, dns_hijacked, dns_ms, dns_detail) = run_dns_probe();
+            let chk = DiagnosisCheck {
+                id: "dns".to_owned(),
+                layer: "network".to_owned(),
+                title_key: "DNS Resolution".to_owned(),
+                status: if dns_failed || dns_hijacked {
+                    CheckStatus::Fail
+                } else if dns_ms.is_some_and(|m| m > 400) {
+                    CheckStatus::Warn
+                } else {
+                    CheckStatus::Pass
+                },
+                latency_ms: dns_ms,
+                detail: dns_detail,
+            };
+            on_check(chk.clone());
+            (dns_failed, dns_hijacked, chk)
+        });
+        let h_cap = s.spawn(move || {
+            let (captive_host, captive_ms) = run_captive_probe();
+            let chk = DiagnosisCheck {
+                id: "captive_portal".to_owned(),
+                layer: "network".to_owned(),
+                title_key: "Captive Portal".to_owned(),
+                status: if captive_host.is_some() {
+                    CheckStatus::Fail
+                } else {
+                    CheckStatus::Pass
+                },
+                latency_ms: captive_ms,
+                detail: captive_host
+                    .clone()
+                    .map_or_else(|| "None".to_owned(), |h| format!("Redirect -> {h}")),
+            };
+            on_check(chk.clone());
+            (captive_host, chk)
+        });
+        let h_https = s.spawn(move || {
+            let (direct_offline, tls_mitm, direct_ms, clock_skew, https_detail) =
+                run_direct_https_probe();
+            let https_chk = DiagnosisCheck {
+                id: "direct_https".to_owned(),
+                layer: "network".to_owned(),
+                title_key: "Direct Internet".to_owned(),
+                status: if direct_offline || tls_mitm {
+                    CheckStatus::Fail
+                } else if direct_ms.is_some_and(|m| m > HIGH_DIRECT_LATENCY_MS) {
+                    CheckStatus::Warn
+                } else {
+                    CheckStatus::Pass
+                },
+                latency_ms: direct_ms,
+                detail: https_detail,
+            };
+            on_check(https_chk.clone());
+            let clock_chk = match clock_skew {
+                Some(skew) => DiagnosisCheck {
+                    id: "clock_skew".to_owned(),
+                    layer: "local".to_owned(),
+                    title_key: "System Clock".to_owned(),
+                    status: if skew.abs() > CLOCK_SKEW_WARN_SECS {
+                        CheckStatus::Fail
+                    } else {
+                        CheckStatus::Pass
+                    },
+                    latency_ms: None,
+                    detail: format!("{skew:+} s"),
+                },
+                None => DiagnosisCheck {
+                    id: "clock_skew".to_owned(),
+                    layer: "local".to_owned(),
+                    title_key: "System Clock".to_owned(),
+                    status: CheckStatus::Skipped,
+                    latency_ms: None,
+                    detail: "Skipped".to_owned(),
+                },
+            };
+            on_check(clock_chk.clone());
+            (
+                direct_offline,
+                tls_mitm,
+                direct_ms,
+                clock_skew,
+                https_chk,
+                clock_chk,
+            )
+        });
+        (h_dns.join().ok(), h_cap.join().ok(), h_https.join().ok())
     });
-
-    let (dns_failed, dns_hijacked, dns_ms, dns_detail) = dns_out;
-    let (captive_host, captive_ms) = captive_out;
-    let (direct_offline, tls_mitm, direct_ms, clock_skew, https_detail) = https_out;
 
     let mut checks = Vec::with_capacity(4);
-    checks.push(DiagnosisCheck {
-        id: "dns".to_owned(),
-        layer: "network".to_owned(),
-        title_key: "DNS Resolution".to_owned(),
-        status: if dns_failed || dns_hijacked {
-            CheckStatus::Fail
-        } else if dns_ms.is_some_and(|m| m > 400) {
-            CheckStatus::Warn
+    let (dns_failed, dns_hijacked) = if let Some((f, h, chk)) = dns_out {
+        checks.push(chk);
+        (f, h)
+    } else {
+        (false, false)
+    };
+    let captive_host = if let Some((host, chk)) = captive_out {
+        checks.push(chk);
+        host
+    } else {
+        None
+    };
+    let (direct_offline, tls_mitm, direct_ms, clock_skew) =
+        if let Some((off, mitm, ms, skew, https_chk, clock_chk)) = https_out {
+            checks.push(https_chk);
+            checks.push(clock_chk);
+            (off, mitm, ms, skew)
         } else {
-            CheckStatus::Pass
-        },
-        latency_ms: dns_ms,
-        detail: dns_detail,
-    });
-    checks.push(DiagnosisCheck {
-        id: "captive_portal".to_owned(),
-        layer: "network".to_owned(),
-        title_key: "Captive Portal".to_owned(),
-        status: if captive_host.is_some() {
-            CheckStatus::Fail
-        } else {
-            CheckStatus::Pass
-        },
-        latency_ms: captive_ms,
-        detail: captive_host
-            .clone()
-            .map_or_else(|| "None".to_owned(), |h| format!("Redirect -> {h}")),
-    });
-    checks.push(DiagnosisCheck {
-        id: "direct_https".to_owned(),
-        layer: "network".to_owned(),
-        title_key: "Direct Internet".to_owned(),
-        status: if direct_offline || tls_mitm {
-            CheckStatus::Fail
-        } else if direct_ms.is_some_and(|m| m > HIGH_DIRECT_LATENCY_MS) {
-            CheckStatus::Warn
-        } else {
-            CheckStatus::Pass
-        },
-        latency_ms: direct_ms,
-        detail: https_detail,
-    });
-    if let Some(skew) = clock_skew {
-        let abs = skew.abs();
-        checks.push(DiagnosisCheck {
-            id: "clock_skew".to_owned(),
-            layer: "local".to_owned(),
-            title_key: "System Clock".to_owned(),
-            status: if abs > CLOCK_SKEW_WARN_SECS {
-                CheckStatus::Fail
-            } else {
-                CheckStatus::Pass
-            },
-            latency_ms: None,
-            detail: format!("{skew:+} s"),
-        });
-    }
+            (true, false, None, None)
+        };
 
     DirectNetResult {
         checks,
@@ -679,16 +771,27 @@ fn probe_single_direct_https(url: &str) -> (bool, bool, Option<u32>, Option<i64>
     }
 }
 
-fn skipped_proxy_result() -> ProxyProbeResult {
+fn skipped_proxy_result<F: Fn(DiagnosisCheck)>(on_check: &F) -> ProxyProbeResult {
+    let cur = DiagnosisCheck {
+        id: "current_node".to_owned(),
+        layer: "subscription".to_owned(),
+        title_key: "Current Node".to_owned(),
+        status: CheckStatus::Skipped,
+        latency_ms: None,
+        detail: "Core stopped".to_owned(),
+    };
+    let smp = DiagnosisCheck {
+        id: "sample_nodes".to_owned(),
+        layer: "subscription".to_owned(),
+        title_key: "Other Nodes (Sample)".to_owned(),
+        status: CheckStatus::Skipped,
+        latency_ms: None,
+        detail: "Core stopped".to_owned(),
+    };
+    on_check(cur.clone());
+    on_check(smp.clone());
     ProxyProbeResult {
-        checks: vec![DiagnosisCheck {
-            id: "current_node".to_owned(),
-            layer: "subscription".to_owned(),
-            title_key: "Current Node".to_owned(),
-            status: CheckStatus::Skipped,
-            latency_ms: None,
-            detail: "Core stopped".to_owned(),
-        }],
+        checks: vec![cur, smp],
         group_name: None,
         current_node: None,
         current_is_reject: false,
@@ -723,11 +826,12 @@ fn select_target_group<'a>(
         .or_else(|| snap.groups.iter().find(|g| !g.hidden))
 }
 
-fn probe_proxy_nodes(
+fn probe_proxy_nodes<F: Fn(DiagnosisCheck) + Sync>(
     api: &ClashApiClient,
     test_url: &str,
     preferred_group: Option<&str>,
     endpoints: &[ParsedNodeEndpoint],
+    on_check: &F,
 ) -> ProxyProbeResult {
     let mut res = ProxyProbeResult {
         checks: Vec::new(),
@@ -749,7 +853,7 @@ fn probe_proxy_nodes(
         raw_tcp_tested: 0,
     };
     let Ok(snap) = api.get_proxies() else {
-        return skipped_proxy_result();
+        return skipped_proxy_result(on_check);
     };
     let Some(group) = select_target_group(&snap, preferred_group) else {
         return res;
@@ -763,14 +867,18 @@ fn probe_proxy_nodes(
 
     if matches!(now, "REJECT" | "REJECT-DROP") {
         res.current_is_reject = true;
-        res.checks.push(DiagnosisCheck {
-            id: "current_node".to_owned(),
-            layer: "local".to_owned(),
-            title_key: "Current Node".to_owned(),
-            status: CheckStatus::Fail,
-            latency_ms: None,
-            detail: now.to_owned(),
-        });
+        push_check(
+            &mut res.checks,
+            on_check,
+            DiagnosisCheck {
+                id: "current_node".to_owned(),
+                layer: "local".to_owned(),
+                title_key: "Current Node".to_owned(),
+                status: CheckStatus::Fail,
+                latency_ms: None,
+                detail: now.to_owned(),
+            },
+        );
         return res;
     }
 
@@ -782,6 +890,7 @@ fn probe_proxy_nodes(
             .map(|n| s.spawn(move || (n.clone(), api.test_node_delay(n, test_url, 3500))))
             .collect();
         let cur = h_cur.join().ok().and_then(Result::ok);
+        record_current_node_check(&mut res, now, cur, on_check);
         let alts: Vec<(String, Option<u32>)> = handles
             .into_iter()
             .filter_map(|h| h.join().ok().map(|(n, r)| (n, r.ok())))
@@ -789,15 +898,19 @@ fn probe_proxy_nodes(
         (cur, alts)
     });
 
-    record_current_node_check(&mut res, now, cur_delay);
-    record_sample_checks(&mut res, &sample_delays, endpoints, cur_delay);
+    record_sample_checks(&mut res, &sample_delays, endpoints, cur_delay, on_check);
     if res.current_failed && res.sampled_ok == 0 {
-        probe_raw_tcp_endpoints(&mut res, now, &sample_names, endpoints);
+        probe_raw_tcp_endpoints(&mut res, now, &sample_names, endpoints, on_check);
     }
     res
 }
 
-fn record_current_node_check(res: &mut ProxyProbeResult, now: &str, delay: Option<u32>) {
+fn record_current_node_check<F: Fn(DiagnosisCheck)>(
+    res: &mut ProxyProbeResult,
+    now: &str,
+    delay: Option<u32>,
+    on_check: &F,
+) {
     match delay {
         Some(ms) if ms > 0 => {
             res.current_delay_ms = Some(ms);
@@ -806,36 +919,57 @@ fn record_current_node_check(res: &mut ProxyProbeResult, now: &str, delay: Optio
             } else {
                 CheckStatus::Pass
             };
-            res.checks.push(DiagnosisCheck {
-                id: "current_node".to_owned(),
-                layer: "subscription".to_owned(),
-                title_key: "Current Node".to_owned(),
-                status,
-                latency_ms: Some(ms),
-                detail: truncate_label(now, 24),
-            });
+            push_check(
+                &mut res.checks,
+                on_check,
+                DiagnosisCheck {
+                    id: "current_node".to_owned(),
+                    layer: "subscription".to_owned(),
+                    title_key: "Current Node".to_owned(),
+                    status,
+                    latency_ms: Some(ms),
+                    detail: truncate_label(now, 24),
+                },
+            );
         }
         _ => {
             res.current_failed = true;
-            res.checks.push(DiagnosisCheck {
-                id: "current_node".to_owned(),
-                layer: "subscription".to_owned(),
-                title_key: "Current Node".to_owned(),
-                status: CheckStatus::Fail,
-                latency_ms: None,
-                detail: format!("{} · Timeout", truncate_label(now, 18)),
-            });
+            push_check(
+                &mut res.checks,
+                on_check,
+                DiagnosisCheck {
+                    id: "current_node".to_owned(),
+                    layer: "subscription".to_owned(),
+                    title_key: "Current Node".to_owned(),
+                    status: CheckStatus::Fail,
+                    latency_ms: None,
+                    detail: format!("{} · Timeout", truncate_label(now, 18)),
+                },
+            );
         }
     }
 }
 
-fn record_sample_checks(
+fn record_sample_checks<F: Fn(DiagnosisCheck)>(
     res: &mut ProxyProbeResult,
     samples: &[(String, Option<u32>)],
     endpoints: &[ParsedNodeEndpoint],
     cur_delay: Option<u32>,
+    on_check: &F,
 ) {
     if samples.is_empty() {
+        push_check(
+            &mut res.checks,
+            on_check,
+            DiagnosisCheck {
+                id: "sample_nodes".to_owned(),
+                layer: "subscription".to_owned(),
+                title_key: "Other Nodes (Sample)".to_owned(),
+                status: CheckStatus::Skipped,
+                latency_ms: None,
+                detail: "None".to_owned(),
+            },
+        );
         return;
     }
     res.sampled_total = samples.len();
@@ -871,14 +1005,18 @@ fn record_sample_checks(
     } else {
         CheckStatus::Pass
     };
-    res.checks.push(DiagnosisCheck {
-        id: "sample_nodes".to_owned(),
-        layer: "subscription".to_owned(),
-        title_key: "Other Nodes (Sample)".to_owned(),
-        status,
-        latency_ms: res.best_alt.as_ref().map(|(_, m)| *m),
-        detail,
-    });
+    push_check(
+        &mut res.checks,
+        on_check,
+        DiagnosisCheck {
+            id: "sample_nodes".to_owned(),
+            layer: "subscription".to_owned(),
+            title_key: "Other Nodes (Sample)".to_owned(),
+            status,
+            latency_ms: res.best_alt.as_ref().map(|(_, m)| *m),
+            detail,
+        },
+    );
 }
 
 fn tally_endpoint_outcome(res: &mut ProxyProbeResult, ep: &ParsedNodeEndpoint, ok: bool) {
@@ -902,11 +1040,12 @@ fn tally_endpoint_outcome(res: &mut ProxyProbeResult, ep: &ParsedNodeEndpoint, o
     }
 }
 
-fn probe_raw_tcp_endpoints(
+fn probe_raw_tcp_endpoints<F: Fn(DiagnosisCheck)>(
     res: &mut ProxyProbeResult,
     now: &str,
     samples: &[String],
     endpoints: &[ParsedNodeEndpoint],
+    on_check: &F,
 ) {
     let mut targets: Vec<&ParsedNodeEndpoint> = Vec::new();
     for name in std::iter::once(now).chain(samples.iter().map(String::as_str)) {
@@ -939,20 +1078,24 @@ fn probe_raw_tcp_endpoints(
     });
     res.raw_tcp_tested = targets.len();
     res.raw_tcp_ok = ok_count;
-    res.checks.push(DiagnosisCheck {
-        id: "port_contrast".to_owned(),
-        layer: "network".to_owned(),
-        title_key: "Node TCP Reachability".to_owned(),
-        status: if ok_count == 0 {
-            CheckStatus::Fail
-        } else if ok_count < targets.len() {
-            CheckStatus::Warn
-        } else {
-            CheckStatus::Pass
+    push_check(
+        &mut res.checks,
+        on_check,
+        DiagnosisCheck {
+            id: "port_contrast".to_owned(),
+            layer: "network".to_owned(),
+            title_key: "Node TCP Reachability".to_owned(),
+            status: if ok_count == 0 {
+                CheckStatus::Fail
+            } else if ok_count < targets.len() {
+                CheckStatus::Warn
+            } else {
+                CheckStatus::Pass
+            },
+            latency_ms: None,
+            detail: format!("{ok_count}/{} TCP ok", targets.len()),
         },
-        latency_ms: None,
-        detail: format!("{ok_count}/{} TCP ok", targets.len()),
-    });
+    );
 }
 
 fn raw_tcp_reachable(server: &str, port: u16) -> bool {

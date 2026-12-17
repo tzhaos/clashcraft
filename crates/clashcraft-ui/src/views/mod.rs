@@ -185,7 +185,7 @@ pub fn show_clashcraft_workbench(
     ui.painter()
         .rect_filled(full, CornerRadius::ZERO, theme.window_bg);
 
-    // 1. Standalone full-width top window title bar (drag zone + brand + sidebar toggle + window controls)
+    // 1. Standalone full-width top window title bar (drag zone + centered view title + window controls)
     let body_rect = if frameless {
         let tb_rect = Rect::from_min_size(full.min, Vec2::new(full.width(), TITLEBAR_HEIGHT));
         render_title_bar(ctx, ui, tb_rect, host, theme, &mut out);
@@ -304,7 +304,7 @@ fn nav_badge_spec(tab: ClashViewTab) -> (SfIcon, MacBadgeTone) {
         ClashViewTab::Connections => (SfIcon::Connections, MacBadgeTone::Green),
         ClashViewTab::Rules => (SfIcon::Branch, MacBadgeTone::Orange),
         ClashViewTab::Logs => (SfIcon::Terminal, MacBadgeTone::Slate),
-        ClashViewTab::Diagnostics => (SfIcon::Shield, MacBadgeTone::Cyan),
+        ClashViewTab::Diagnostics => (SfIcon::Activity, MacBadgeTone::Purple),
         ClashViewTab::Settings => (SfIcon::Gear, MacBadgeTone::Gray),
     }
 }
@@ -333,17 +333,17 @@ fn render_title_bar(
     ctx: &Context,
     ui: &mut Ui,
     rect: Rect,
-    host: &mut ClashPanelHost,
+    host: &ClashPanelHost,
     theme: &XcodeTheme,
     out: &mut WorkbenchShellOut,
 ) {
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
 
-    // Drag & double-click-to-maximize zone excluding left toggle and right window controls
+    // Full drag & double-click-to-maximize zone excluding right window controls
     let drag_r = Rect::from_min_max(
-        Pos2::new(rect.min.x + 38.0, rect.min.y),
-        Pos2::new((rect.max.x - WIN_CTRLS_WIDTH).max(rect.min.x + 38.0), rect.max.y),
+        rect.min,
+        Pos2::new((rect.max.x - WIN_CTRLS_WIDTH).max(rect.min.x), rect.max.y),
     );
     let drag = ui.interact(
         drag_r,
@@ -358,35 +358,19 @@ fn render_title_bar(
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
     }
 
-    // Left: pinned sidebar toggle + brand logo + app title (never moves when sidebar collapses)
-    let btn_r = Rect::from_center_size(
-        Pos2::new(rect.min.x + 22.0, rect.center().y),
-        Vec2::splat(26.0),
-    );
-    let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
-    if swift_icon_btn(
-        &mut child,
-        "tb_sb_toggle",
-        SfIcon::SidebarLeft,
-        false,
-        false,
-        true,
-        theme,
-    ) {
-        cycle_sidebar_mode(host);
-    }
-
-    let logo_r = Rect::from_center_size(
-        Pos2::new(rect.min.x + 52.0, rect.center().y),
-        Vec2::splat(20.0),
-    );
-    paint_app_logo(ui.painter(), logo_r);
+    // Center: active view title
     let title_g = ui.painter().layout_no_wrap(
-        "ClashCraft".to_owned(),
-        ui_font_bold(13.0),
+        tr(host.active_view.label_key()).to_owned(),
+        ui_font_bold(13.5),
         theme.label,
     );
-    paint_centered_galley(ui.painter(), logo_r.max.x + 8.0, rect.center().y, title_g, theme.label);
+    paint_centered_galley(
+        ui.painter(),
+        rect.center().x - title_g.size().x * 0.5,
+        rect.center().y,
+        title_g,
+        theme.label,
+    );
 
     // Right: Minimize / Maximize / Close
     render_window_controls(ctx, ui, rect, theme, out);
@@ -407,13 +391,31 @@ fn render_sidebar(
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
 
+        // Top brand header: enlarged Logo + ClashCraft title
+        let brand_h = 54.0;
+        let brand_cy = rect.min.y + brand_h * 0.5 + 2.0;
+        let logo_cx = if is_rail {
+            rect.center().x
+        } else {
+            rect.min.x + 32.0
+        };
+        let logo_r = Rect::from_center_size(Pos2::new(logo_cx, brand_cy), Vec2::splat(32.0));
+        paint_app_logo(ui.painter(), logo_r);
+        if !is_rail && label_alpha > 0.05 {
+            let tcol = theme.label.gamma_multiply(label_alpha);
+            let brand_g = ui
+                .painter()
+                .layout_no_wrap("ClashCraft".to_owned(), ui_font_bold(16.0), tcol);
+            paint_centered_galley(ui.painter(), rect.min.x + 56.0, brand_cy, brand_g, tcol);
+        }
+
         // 7 primary navigation rows
         let nav_pad_x = if is_rail { 0.0 } else { 10.0 };
         let nav_r = Rect::from_min_max(
-            Pos2::new(rect.min.x + nav_pad_x, rect.min.y + 10.0),
+            Pos2::new(rect.min.x + nav_pad_x, rect.min.y + brand_h + 6.0),
             Pos2::new(
                 rect.max.x - nav_pad_x,
-                (rect.max.y - 92.0).max(rect.min.y + 44.0),
+                (rect.max.y - 92.0).max(rect.min.y + brand_h + 44.0),
             ),
         );
         ui.scope_builder(UiBuilder::new().max_rect(nav_r), |ui| {
@@ -625,11 +627,6 @@ fn switch_view(host: &mut ClashPanelHost, tab: ClashViewTab) {
         ClashViewTab::Rules if host.is_core_running() && host.rules.is_empty() => {
             host.refresh_rules();
         }
-        ClashViewTab::Diagnostics
-            if host.diagnosis_report.is_none() && !host.diagnosis_running =>
-        {
-            host.run_network_diagnosis();
-        }
         _ => {}
     }
 }
@@ -645,34 +642,39 @@ fn render_page_header(
         .rect_filled(rect, CornerRadius::ZERO, theme.toolbar_bg);
 
     let right_limit = rect.max.x - 16.0;
-    let toggle_offset = 0.0;
+
+    // Left: pinned sidebar toggle button in the former view-title slot
+    let sb_btn_r = Rect::from_center_size(
+        Pos2::new(rect.min.x + 26.0, rect.center().y),
+        Vec2::splat(28.0),
+    );
+    let mut sb_child = ui.new_child(UiBuilder::new().max_rect(sb_btn_r));
+    if swift_icon_btn(
+        &mut sb_child,
+        "hdr_sb_toggle",
+        SfIcon::SidebarLeft,
+        false,
+        false,
+        true,
+        theme,
+    ) {
+        cycle_sidebar_mode(host);
+    }
+    let left_after_toggle = rect.min.x + 48.0;
 
     match host.active_view {
         ClashViewTab::Overview
         | ClashViewTab::Profiles
         | ClashViewTab::Connections
         | ClashViewTab::Diagnostics
-        | ClashViewTab::Settings => {
-            let tg = ui.painter().layout_no_wrap(
-                tr(host.active_view.label_key()).to_owned(),
-                ui_font_bold(15.5),
-                theme.label,
-            );
-            paint_centered_galley(
-                ui.painter(),
-                rect.min.x + 20.0 + toggle_offset,
-                rect.center().y,
-                tg,
-                theme.label,
-            );
-        }
+        | ClashViewTab::Settings => {}
         ClashViewTab::Proxies => {
-            // [规则 | 全局 | 直连] segmented aligned above group list (shifted when toggle visible)
+            // [规则 | 全局 | 直连] segmented control right of sidebar toggle
             let mode_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 12.0 + toggle_offset, rect.min.y),
-                Vec2::new(PROXY_GROUP_LIST_WIDTH - 24.0, rect.height()),
+                Pos2::new(left_after_toggle, rect.min.y),
+                Vec2::new(156.0, rect.height()),
             );
-            let mut mode_end_x = rect.min.x + PROXY_GROUP_LIST_WIDTH + toggle_offset;
+            let mut mode_end_x = left_after_toggle + 150.0;
             ui.scope_builder(UiBuilder::new().max_rect(mode_r), |ui| {
                 let inner = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let labels = [tr("Rule"), tr("Global"), tr("Direct")];
@@ -694,8 +696,8 @@ fn render_page_header(
                     mode_end_x = inner.response.rect.max.x;
                 }
             });
-            // Selected group title aligned with node grid, guaranteed never to overlap segmented control or search
-            let title_x = (mode_end_x + 16.0).max(rect.min.x + PROXY_GROUP_LIST_WIDTH + 16.0);
+            // Selected group title aligned cleanly without overlapping segmented control or search
+            let title_x = (mode_end_x + 14.0).max(rect.min.x + PROXY_GROUP_LIST_WIDTH + 16.0);
             let title_max_w = (right_limit - 312.0 - title_x).max(60.0);
             let gname = host
                 .primary_group()
@@ -705,7 +707,7 @@ fn render_page_header(
         }
         ClashViewTab::Rules => {
             let seg_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 18.0 + toggle_offset, rect.min.y),
+                Pos2::new(left_after_toggle, rect.min.y),
                 Vec2::new(220.0, rect.height()),
             );
             ui.scope_builder(UiBuilder::new().max_rect(seg_r), |ui| {
@@ -730,8 +732,8 @@ fn render_page_header(
         }
         ClashViewTab::Logs => {
             let seg_r = Rect::from_min_size(
-                Pos2::new(rect.min.x + 18.0 + toggle_offset, rect.min.y),
-                Vec2::new(280.0, rect.height()),
+                Pos2::new(left_after_toggle, rect.min.y),
+                Vec2::new(240.0, rect.height()),
             );
             ui.scope_builder(UiBuilder::new().max_rect(seg_r), |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -756,8 +758,12 @@ fn render_page_header(
     }
 
     // Right action slot (right-to-left)
+    let act_min_x = match host.active_view {
+        ClashViewTab::Proxies | ClashViewTab::Rules | ClashViewTab::Logs => rect.min.x + 260.0,
+        _ => rect.min.x + 56.0,
+    };
     let act_r = Rect::from_min_max(
-        Pos2::new(rect.min.x + 260.0, rect.min.y),
+        Pos2::new(act_min_x, rect.min.y),
         Pos2::new(right_limit, rect.max.y),
     );
     ui.scope_builder(UiBuilder::new().max_rect(act_r), |ui| {
@@ -970,25 +976,55 @@ fn render_page_header(
                     );
                 }
                 ClashViewTab::Diagnostics => {
-                    let lbl = if host.diagnosis_report.is_some() {
-                        tr("Re-run")
-                    } else {
-                        tr("Run Analysis")
-                    };
-                    if swift_button(
-                        ui,
-                        lbl,
-                        SwiftButtonStyle::Prominent,
-                        Some(SfIcon::Refresh),
-                        82.0,
-                        !host.diagnosis_running,
-                        theme,
-                    ) {
-                        host.run_network_diagnosis();
-                    }
-                    if let Some(ref rep) = host.diagnosis_report.clone()
-                        && !host.diagnosis_running
-                        && swift_button(
+                    if host.diagnosis_running {
+                        let lbl = tr("Checking...");
+                        let g = ui
+                            .painter()
+                            .layout_no_wrap(lbl.to_owned(), ui_font(12.5), theme.accent);
+                        let content_w = 18.0 + g.size().x;
+                        let bw = (content_w + 22.0).max(92.0);
+                        let (sr, _) = ui.allocate_exact_size(Vec2::new(bw, 28.0), Sense::hover());
+                        ui.painter().rect(
+                            sr,
+                            CornerRadius::same(6),
+                            theme.accent_soft,
+                            Stroke::new(1.0, theme.accent.gamma_multiply(0.35)),
+                            StrokeKind::Inside,
+                        );
+                        let sx = sr.center().x - content_w * 0.5;
+                        paint_swift_spinner(
+                            ui,
+                            ui.painter(),
+                            Pos2::new(sx + 6.5, sr.center().y),
+                            5.5,
+                            theme.accent,
+                        );
+                        paint_centered_galley(
+                            ui.painter(),
+                            sx + 18.0,
+                            sr.center().y,
+                            g,
+                            theme.accent,
+                        );
+                    } else if let Some(ref rep) = host.diagnosis_report.clone() {
+                        let has_repair = !diagnostics::visible_repairs(rep).is_empty();
+                        let style = if has_repair {
+                            SwiftButtonStyle::Bordered
+                        } else {
+                            SwiftButtonStyle::Prominent
+                        };
+                        if swift_button(
+                            ui,
+                            tr("Re-run"),
+                            style,
+                            Some(SfIcon::Refresh),
+                            90.0,
+                            true,
+                            theme,
+                        ) {
+                            host.run_network_diagnosis();
+                        }
+                        if swift_button(
                             ui,
                             tr("Copy Report"),
                             SwiftButtonStyle::Bordered,
@@ -996,14 +1032,24 @@ fn render_page_header(
                             86.0,
                             true,
                             theme,
-                        )
-                    {
-                        ctx.copy_text(diagnostics::format_report_plain(rep));
-                        host.push_toast(
-                            ToastTone::Success,
-                            Some("copy"),
-                            tr("Copied").to_owned(),
-                        );
+                        ) {
+                            ctx.copy_text(diagnostics::format_report_plain(rep));
+                            host.push_toast(
+                                ToastTone::Success,
+                                Some("copy"),
+                                tr("Copied").to_owned(),
+                            );
+                        }
+                    } else if swift_button(
+                        ui,
+                        tr("Run Check"),
+                        SwiftButtonStyle::Prominent,
+                        Some(SfIcon::PlayFill),
+                        92.0,
+                        true,
+                        theme,
+                    ) {
+                        host.run_network_diagnosis();
                     }
                 }
                 ClashViewTab::Overview | ClashViewTab::Settings => {}

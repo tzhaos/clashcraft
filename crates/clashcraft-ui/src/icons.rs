@@ -65,6 +65,7 @@ pub enum SfIcon {
     GripVertical,
     LayoutGrid,
     List,
+    Activity,
 }
 
 impl SfIcon {
@@ -102,6 +103,7 @@ impl SfIcon {
         Self::GripVertical,
         Self::LayoutGrid,
         Self::List,
+        Self::Activity,
     ];
 
     /// Bespoke `20×20` monochrome SF-style SVG (`#FFFFFF` stroke/fill for GPU tinting).
@@ -140,6 +142,7 @@ impl SfIcon {
             Self::GripVertical => include_str!("../../../assets/icons/sf/grip-vertical.svg"),
             Self::LayoutGrid => include_str!("../../../assets/icons/sf/layout-grid.svg"),
             Self::List => include_str!("../../../assets/icons/sf/list.svg"),
+            Self::Activity => include_str!("../../../assets/icons/sf/activity.svg"),
         }
     }
 
@@ -159,6 +162,7 @@ impl SfIcon {
             Self::Link => include_str!("../../../assets/icons/badges/sys_proxy.svg"),
             Self::Folder => include_str!("../../../assets/icons/badges/backup.svg"),
             Self::DocBadge => include_str!("../../../assets/icons/badges/geodata.svg"),
+            Self::Activity => include_str!("../../../assets/icons/badges/network_pulse.svg"),
             _ => include_str!("../../../assets/icons/badges/overview.svg"),
         }
     }
@@ -174,6 +178,7 @@ pub enum MacBadgeTone {
     Orange,
     Slate,
     Gray,
+    Purple,
 }
 
 impl MacBadgeTone {
@@ -195,6 +200,8 @@ impl MacBadgeTone {
             (Self::Slate, true) => ("#686F80", "#444956", "#2A2E37"),
             (Self::Gray, false) => ("#A8ACB8", "#7E828E", "#5A5E6A"),
             (Self::Gray, true) => ("#B2B6C2", "#868A96", "#626673"),
+            (Self::Purple, false) => ("#CE73FF", "#9E3CE3", "#731DB5"),
+            (Self::Purple, true) => ("#D682FF", "#A948EE", "#7E24C2"),
         }
     }
 }
@@ -503,6 +510,7 @@ mod tests {
             (SfIcon::Link, MacBadgeTone::Blue),
             (SfIcon::Folder, MacBadgeTone::Gray),
             (SfIcon::DocBadge, MacBadgeTone::Cyan),
+            (SfIcon::Activity, MacBadgeTone::Purple),
         ];
         for (ic, tone) in nav_pairs {
             for is_dark in [false, true] {

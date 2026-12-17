@@ -224,7 +224,7 @@ impl ClashViewTab {
             Self::Connections => "Connections",
             Self::Rules => "Rules",
             Self::Logs => "Logs",
-            Self::Diagnostics => "Network Analysis",
+            Self::Diagnostics => "Network",
             Self::Settings => "Settings",
         }
     }
@@ -276,7 +276,14 @@ enum ClashEvent {
         active_id: Option<String>,
         notice: Option<(String, bool)>,
     },
-    DiagnosisFinished(DiagnosisReport),
+    DiagnosisCheckReady {
+        epoch: u64,
+        check: clashcraft_core::DiagnosisCheck,
+    },
+    DiagnosisFinished {
+        epoch: u64,
+        report: DiagnosisReport,
+    },
     Notice {
         text: String,
         is_error: bool,
@@ -349,7 +356,9 @@ pub struct ClashPanelHost {
     pub exit_ip_info: Option<ExitIpInfo>,
     pub exit_ip_probing: bool,
     pub diagnosis_running: bool,
+    pub diagnosis_live_checks: Vec<clashcraft_core::DiagnosisCheck>,
     pub diagnosis_report: Option<DiagnosisReport>,
+    diagnosis_epoch: u64,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
     pub edit_profile_dialog: Option<EditProfileDialogState>,
     pub edit_rule_dialog: Option<EditRuleDialogState>,
@@ -437,7 +446,9 @@ impl ClashPanelHost {
             exit_ip_info: None,
             exit_ip_probing: false,
             diagnosis_running: false,
+            diagnosis_live_checks: Vec::new(),
             diagnosis_report: None,
+            diagnosis_epoch: 0,
             add_sub_dialog: None,
             edit_profile_dialog: None,
             edit_rule_dialog: None,
@@ -1274,12 +1285,15 @@ impl ClashPanelHost {
         self.auto_restart_attempts = 0;
     }
 
-    /// Runs layered network analysis probes off-thread.
+    /// Runs layered network analysis probes off-thread with per-check streaming progress.
     pub fn run_network_diagnosis(&mut self) {
         if self.diagnosis_running {
             return;
         }
         self.diagnosis_running = true;
+        self.diagnosis_epoch = self.diagnosis_epoch.wrapping_add(1);
+        let epoch = self.diagnosis_epoch;
+        self.diagnosis_live_checks.clear();
         let active_profile = self
             .settings
             .active_profile_id
@@ -1303,8 +1317,13 @@ impl ClashPanelHost {
         let tx = self.tx.clone();
         let waker = Arc::clone(&self.waker);
         thread::spawn(move || {
-            let report = clashcraft_core::run_network_diagnosis(&input);
-            let _ = tx.send(ClashEvent::DiagnosisFinished(report));
+            let tx_step = tx.clone();
+            let waker_step = Arc::clone(&waker);
+            let report = clashcraft_core::run_network_diagnosis_with_progress(&input, move |check| {
+                let _ = tx_step.send(ClashEvent::DiagnosisCheckReady { epoch, check });
+                wake(&waker_step);
+            });
+            let _ = tx.send(ClashEvent::DiagnosisFinished { epoch, report });
             wake(&waker);
         });
     }
@@ -2271,9 +2290,11 @@ impl ClashPanelHost {
                 active_id,
                 notice,
             } => self.apply_profiles_changed(profiles, active_id, notice),
-            ClashEvent::DiagnosisFinished(report) => {
-                self.diagnosis_running = false;
-                self.diagnosis_report = Some(report);
+            ClashEvent::DiagnosisCheckReady { epoch, check } => {
+                self.apply_diagnosis_check_ready(epoch, check);
+            }
+            ClashEvent::DiagnosisFinished { epoch, report } => {
+                self.apply_diagnosis_finished(epoch, report);
             }
             ClashEvent::Notice { text, is_error } => {
                 self.busy_label = None;
@@ -2283,6 +2304,33 @@ impl ClashPanelHost {
                     self.push_info(text);
                 }
             }
+        }
+    }
+
+    fn apply_diagnosis_check_ready(
+        &mut self,
+        epoch: u64,
+        check: clashcraft_core::DiagnosisCheck,
+    ) {
+        if epoch != self.diagnosis_epoch || !self.diagnosis_running {
+            return;
+        }
+        if let Some(existing) = self
+            .diagnosis_live_checks
+            .iter_mut()
+            .find(|c| c.id == check.id)
+        {
+            *existing = check;
+        } else {
+            self.diagnosis_live_checks.push(check);
+        }
+    }
+
+    fn apply_diagnosis_finished(&mut self, epoch: u64, report: DiagnosisReport) {
+        if epoch == self.diagnosis_epoch {
+            self.diagnosis_running = false;
+            self.diagnosis_live_checks.clear();
+            self.diagnosis_report = Some(report);
         }
     }
 

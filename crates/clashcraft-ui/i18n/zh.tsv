@@ -484,3 +484,29 @@ Try a geographically closer region (e.g. HK/JP/SG)	建议尝试地理距离更�
 Peak-hour congestion on international transit links	晚高峰国际出口链路可能拥塞
 Selected node region is physically distant	所选节点物理距离较远
 Network and active proxy node look healthy	本机网络与当前代理节点状态正常
+Run Check	开始检测
+Checking...	检测中...
+Link Ready	链路就绪
+Checking network path	正在检测网络链路
+Not tested	尚未检测
+Pending	待检测
+Subscription & Nodes	订阅与节点
+{n} pending	{n} 项待检
+{n} checks	{n} 项
+{ok}/{total} passed	{ok}/{total} 通过
+{n} issues	{n} 项异常
+Checking {done}/{total}	检测中 {done}/{total}
+OK	正常
+Warn	注意
+Failed	失败
+Skipped	跳过
+Running	运行中
+Stopped	未运行
+Will sample {n} nodes	将抽样 {n} 个节点
+No active subscription	未选择订阅
+No active node	未选择节点
+DNS · Portal · Direct	DNS · 认证页 · 直连
+{n} nodes	{n} 节点
+Checking status...	正在校验状态...
+Sampling nodes...	并发探测节点中...
+Probing direct internet...	正在探测直连公网...

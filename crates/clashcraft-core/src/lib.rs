@@ -41,7 +41,7 @@ pub use core_manager::{ClashCoreManager, CoreRunningInfo};
 pub use diagnostics::{ExitIpInfo, parse_exit_ip_json, probe_exit_ip, update_geodata_files};
 pub use network_analysis::{
     CheckStatus, DiagnosisCategory, DiagnosisCheck, DiagnosisConfidence, DiagnosisInput,
-    DiagnosisReport, RepairAction, run_network_diagnosis,
+    DiagnosisReport, RepairAction, run_network_diagnosis, run_network_diagnosis_with_progress,
 };
 pub use model::{
     ActiveConnection, ClashSettings, ConnectionsSnapshot, CoreState, CustomRule, LogEntry,
