@@ -159,6 +159,317 @@ pub fn swift_button_spec(ui: &mut Ui, spec: SwiftButtonSpec<'_>, theme: &XcodeTh
     enabled && resp.clicked()
 }
 
+/// Compact `28×28` square icon button (bordered for toolbar or quiet hover-only for rows).
+pub fn swift_icon_btn(
+    ui: &mut Ui,
+    id_salt: &str,
+    icon: SfIcon,
+    bordered: bool,
+    active: bool,
+    enabled: bool,
+    theme: &XcodeTheme,
+) -> bool {
+    let size = if bordered { 28.0 } else { 26.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let mut resp = ui.interact(
+        rect,
+        ui.scope_id().with(id_salt),
+        if enabled { Sense::click() } else { Sense::hover() },
+    );
+    if enabled && resp.hovered() {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let fill = if active {
+        theme.accent_soft
+    } else if enabled && resp.hovered() {
+        theme.hover_bg
+    } else if bordered {
+        theme.button_bg
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        p.rect_filled(rect, CornerRadius::same(6), fill);
+    }
+    if bordered {
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, if active { theme.accent } else { theme.button_border }),
+            StrokeKind::Inside,
+        );
+    }
+    let col = if !enabled {
+        theme.tertiary_label
+    } else if active {
+        theme.accent
+    } else {
+        theme.secondary_label
+    };
+    paint_sf_icon(
+        p,
+        Rect::from_center_size(rect.center(), Vec2::splat((size * 0.52).clamp(12.0, 16.0))),
+        icon,
+        col,
+    );
+    enabled && resp.clicked()
+}
+
+/// Standard calm macOS drop shadow for context menus, popovers, and modal sheets.
+#[must_use]
+pub const fn macos_popover_shadow(is_dark: bool) -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(if is_dark { 96 } else { 28 }),
+    }
+}
+
+/// One entry inside a pure minimalist macOS context menu (no header title, no redundant icons).
+pub enum MacMenuEntry<'a> {
+    Item {
+        id: usize,
+        label: &'a str,
+        trailing: Option<&'a str>,
+        danger: bool,
+        enabled: bool,
+    },
+    Separator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacMenuOutcome {
+    Open,
+    Closed,
+    Clicked(usize),
+}
+
+/// Renders a clean macOS-style floating context menu (`26px` rows, `8px` separators, full-row accent hover).
+/// Pass a negative `min_width` to open upward anchored above `anchor.y`.
+pub fn show_macos_context_menu(
+    ctx: &egui::Context,
+    id: Id,
+    anchor: Pos2,
+    bounds: Rect,
+    min_width: f32,
+    entries: &[MacMenuEntry<'_>],
+    theme: &XcodeTheme,
+) -> MacMenuOutcome {
+    let open_upward = min_width < 0.0;
+    let min_width = min_width.abs();
+    let content_h: f32 = entries
+        .iter()
+        .map(|e| match e {
+            MacMenuEntry::Item { .. } => 26.0,
+            MacMenuEntry::Separator => 8.0,
+        })
+        .sum();
+    let total_h = content_h + 10.0;
+    let total_w = min_width.max(120.0);
+
+    let mut x = anchor.x;
+    if x + total_w > bounds.max.x - 8.0 {
+        x = (bounds.max.x - 8.0 - total_w).max(bounds.min.x + 8.0);
+    }
+    let mut y = if open_upward {
+        anchor.y - total_h
+    } else {
+        anchor.y
+    };
+    if y + total_h > bounds.max.y - 8.0 {
+        y = (anchor.y - total_h).max(bounds.min.y + 8.0);
+    }
+    if y < bounds.min.y + 8.0 {
+        y = bounds.min.y + 8.0;
+    }
+
+    let mut clicked = None;
+    let area_resp = egui::Area::new(id)
+        .order(Order::Foreground)
+        .fade_in(false)
+        .fixed_pos(Pos2::new(x, y))
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(theme.popover_bg)
+                .stroke(Stroke::new(1.0, theme.popover_border))
+                .shadow(macos_popover_shadow(theme.is_dark))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(5))
+                .show(ui, |ui| {
+                    let row_w = total_w - 10.0;
+                    ui.set_width(row_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for entry in entries {
+                        match *entry {
+                            MacMenuEntry::Separator => {
+                                let (sr, _) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, 8.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(sr.min.x + 6.0, sr.center().y),
+                                        Pos2::new(sr.max.x - 6.0, sr.center().y),
+                                    ],
+                                    Stroke::new(1.0, theme.hairline),
+                                );
+                            }
+                            MacMenuEntry::Item {
+                                id: item_id,
+                                label,
+                                trailing,
+                                danger,
+                                enabled,
+                            } => {
+                                let (rr, raw_resp) = ui.allocate_exact_size(
+                                    Vec2::new(row_w, 26.0),
+                                    if enabled { Sense::click() } else { Sense::hover() },
+                                );
+                                let rresp = if enabled {
+                                    raw_resp.on_hover_cursor(CursorIcon::PointingHand)
+                                } else {
+                                    raw_resp
+                                };
+                                let hovered = enabled && rresp.hovered();
+                                if hovered {
+                                    ui.painter().rect_filled(
+                                        rr,
+                                        CornerRadius::same(5),
+                                        if danger { theme.red } else { theme.accent },
+                                    );
+                                }
+                                let fg = if !enabled {
+                                    theme.tertiary_label
+                                } else if hovered {
+                                    Color32::WHITE
+                                } else if danger {
+                                    theme.danger_text
+                                } else {
+                                    theme.label
+                                };
+                                let lg = ui.painter().layout_no_wrap(label.to_owned(), ui_font(12.5), fg);
+                                paint_centered_galley(ui.painter(), rr.min.x + 10.0, rr.center().y, lg, fg);
+                                if let Some(tr_txt) = trailing {
+                                    let tfg = if hovered {
+                                        Color32::from_white_alpha(230)
+                                    } else {
+                                        theme.tertiary_label
+                                    };
+                                    let tg = ui.painter().layout_no_wrap(
+                                        tr_txt.to_owned(),
+                                        ui_font(11.5),
+                                        tfg,
+                                    );
+                                    let tx = (rr.max.x - 10.0 - tg.size().x).max(rr.min.x + 70.0);
+                                    paint_centered_galley(ui.painter(), tx, rr.center().y, tg, tfg);
+                                }
+                                if enabled && rresp.clicked() {
+                                    clicked = Some(item_id);
+                                }
+                            }
+                        }
+                    }
+                });
+        });
+
+    if let Some(cid) = clicked {
+        return MacMenuOutcome::Clicked(cid);
+    }
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+    let any_press = ctx.input(|i| i.pointer.any_pressed());
+    if esc || (any_press && !area_resp.response.hovered()) {
+        MacMenuOutcome::Closed
+    } else {
+        MacMenuOutcome::Open
+    }
+}
+
+/// Renders a centered macOS modal sheet with subtle dimming scrim, title, body, and bottom action row.
+/// Returns `true` when dismissed via Escape or clicking outside the sheet.
+pub fn show_macos_modal_sheet(
+    ctx: &egui::Context,
+    bounds: Rect,
+    width: f32,
+    title: &str,
+    theme: &XcodeTheme,
+    body: impl FnOnce(&mut Ui, f32),
+    footer: impl FnOnce(&mut Ui),
+) -> bool {
+    let id = Id::NULL.with(("clashcraft_modal_sheet", title));
+    let mut dismissed = ctx.input(|i| i.key_pressed(Key::Escape));
+
+    // Scrim backdrop
+    egui::Area::new(id.with("scrim"))
+        .order(Order::Middle)
+        .fade_in(false)
+        .fixed_pos(bounds.min)
+        .show(ctx, |ui| {
+            let (sr, resp) = ui.allocate_exact_size(bounds.size(), Sense::click());
+            ui.painter().rect_filled(
+                sr,
+                CornerRadius::ZERO,
+                Color32::from_black_alpha(if theme.is_dark { 130 } else { 56 }),
+            );
+            if resp.clicked() {
+                dismissed = true;
+            }
+        });
+
+    let inner_w = width - 40.0;
+    egui::Area::new(id.with("sheet"))
+        .order(Order::Foreground)
+        .fade_in(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(theme.popover_bg)
+                .stroke(Stroke::new(1.0, theme.popover_border))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 32,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if theme.is_dark { 130 } else { 40 }),
+                })
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // Title + body
+                    Frame::NONE
+                        .inner_margin(Margin::symmetric(20, 18))
+                        .show(ui, |ui| {
+                            ui.set_width(inner_w);
+                            ui.label(
+                                egui::RichText::new(title)
+                                    .font(ui_font(15.0))
+                                    .strong()
+                                    .color(theme.label),
+                            );
+                            ui.add_space(14.0);
+                            body(ui, inner_w);
+                        });
+                    // Hairline + footer buttons
+                    let (hr, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+                    ui.painter().line_segment(
+                        [Pos2::new(hr.min.x, hr.min.y), Pos2::new(hr.max.x, hr.min.y)],
+                        Stroke::new(1.0, theme.hairline),
+                    );
+                    Frame::NONE
+                        .inner_margin(Margin::symmetric(20, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(inner_w);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                footer(ui);
+                            });
+                        });
+                });
+        });
+
+    dismissed
+}
+
 /// Compact `28×28` Xcode toolbar icon button.
 pub fn xcode_toolbar_icon_btn(
     ui: &mut Ui,
@@ -227,11 +538,7 @@ pub fn swift_toggle(ui: &mut Ui, id_salt: &str, on: bool, enabled: bool, theme: 
         .ctx()
         .animate_bool_with_time(ui.scope_id().with((id_salt, "anim")), on, 0.14);
 
-    let off_bg = if theme.is_dark {
-        Color32::from_rgb(0x39, 0x3B, 0x42)
-    } else {
-        Color32::from_rgb(0xE2, 0xE3, 0xE8)
-    };
+    let off_bg = theme.switch_off;
     let on_bg = if enabled {
         theme.accent
     } else {
@@ -393,17 +700,17 @@ pub fn swift_popup_picker(
         StrokeKind::Inside,
     );
 
-    // Classic macOS NSPopUpButton accent chevron pill on the right
+    // Subtle neutral macOS NSPopUpButton double-chevron pill on the right
     let chev_box = Rect::from_min_size(
         Pos2::new(rect.max.x - 21.0, rect.min.y + 4.0),
         Vec2::new(17.0, 20.0),
     );
-    p.rect_filled(chev_box, CornerRadius::same(4), theme.accent);
+    p.rect_filled(chev_box, CornerRadius::same(4), theme.subtle_bg);
     paint_sf_icon(
         p,
         Rect::from_center_size(chev_box.center(), Vec2::splat(11.5)),
         SfIcon::PopUpChevrons,
-        Color32::WHITE,
+        theme.secondary_label,
     );
 
     let text_clip = Rect::from_min_max(
@@ -424,11 +731,13 @@ pub fn swift_popup_picker(
         let menu_pos = Pos2::new(rect.min.x, rect.max.y + 4.0);
         let area_resp = egui::Area::new(pop_id.with("area"))
             .order(Order::Foreground)
+            .fade_in(false)
             .fixed_pos(menu_pos)
             .show(ui.ctx(), |ui| {
                 Frame::NONE
                     .fill(theme.popover_bg)
-                    .stroke(Stroke::new(1.0, theme.card_border))
+                    .stroke(Stroke::new(1.0, theme.popover_border))
+                    .shadow(macos_popover_shadow(theme.is_dark))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(5))
                     .show(ui, |ui| {
@@ -494,6 +803,7 @@ pub fn swift_popup_picker(
 pub struct SwiftTextFieldOut {
     pub changed: bool,
     pub submitted: bool,
+    pub lost_focus: bool,
 }
 
 /// Authentic macOS SwiftUI `TextField(.roundedBorder)` (`28px` tall, `6px` radius, uniform `1px`
@@ -545,6 +855,7 @@ pub fn swift_text_field(
     let inner = rect.shrink2(Vec2::new(8.0, 4.0));
     let mut changed = false;
     let mut submitted = false;
+    let mut lost_focus = false;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         let out = TextEdit::singleline(value)
             .id(edit_id)
@@ -555,10 +866,15 @@ pub fn swift_text_field(
             .desired_width(inner.width())
             .show(ui);
         changed = out.response.changed();
-        submitted = out.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        lost_focus = out.response.lost_focus();
+        submitted = lost_focus && ui.input(|i| i.key_pressed(Key::Enter));
     });
 
-    SwiftTextFieldOut { changed, submitted }
+    SwiftTextFieldOut {
+        changed,
+        submitted,
+        lost_focus,
+    }
 }
 
 /// Xcode / macOS Toolbar rounded search field (`magnifyingglass` + live query + `×` clear button).
@@ -703,7 +1019,7 @@ pub fn swift_form_row(
             54.0
         }
     } else {
-        44.0
+        42.0
     };
 
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());

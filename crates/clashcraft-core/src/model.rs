@@ -334,6 +334,7 @@ pub struct ProxiesSnapshot {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActiveConnection {
     pub id: String,
+    pub process: String,
     pub host: String,
     pub destination_ip: String,
     pub destination_port: String,

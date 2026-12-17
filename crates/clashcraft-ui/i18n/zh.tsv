@@ -271,3 +271,113 @@
 	ClashCraft has been removed from your computer.	ClashCraft 已从您的电脑中移除。
 	Embedded installer payload not found in setup executable.	安装程序内未找到内嵌数据包。
 	Setup package integrity check (SHA-256) failed.	安装包 SHA-256 完整性校验失败。
+
+# Minimalist Redesign Keys
+Nodes	节点
+Subscriptions	订阅
+Routing Mode	路由模式
+TUN Mode	TUN 模式
+Current Node	当前节点
+Exit IP	出口 IP
+Copy PowerShell	复制 PowerShell
+Copy Bash	复制 Bash
+Copy CMD	复制 CMD
+Copy Address	复制地址
+Paste from Clipboard	从剪贴板粘贴
+Choose Local File...	选择本地文件...
+Import	导入
+By Latency	按延迟
+By Name	按名称
+Timeout	超时
+Test Latency	测速
+Copy Name	复制名称
+View Connections	查看连接
+Hong Kong	香港
+Japan	日本
+Singapore	新加坡
+Taiwan	台湾
+United States	美国
+Korea	韩国
+Europe	欧洲
+Other	其他
+Edit...	编辑…
+Copy Link	复制链接
+Export Config...	导出配置…
+Open Folder	打开所在目录
+Edit Subscription	编辑订阅
+Link	链接
+Update Interval	更新周期
+Manual	不自动
+Every 6 hours	每 6 小时
+Every 12 hours	每 12 小时
+Every 24 hours	每 24 小时
+Every 72 hours	每 72 小时
+Process	进程
+Target	目标
+Node	节点
+Traffic	流量
+Set as Proxy	设为代理
+Set as Direct	设为直连
+Route by Process	进程分流
+Copy Domain	复制域名
+Disconnect	断开
+Priority Rules	优先规则
+All Rules	全部规则
+Add Rule	添加规则
+Edit Rule	编辑规则
+Type	类型
+Match	匹配
+Policy	策略
+Move to Top	移至顶部
+Open Log Folder	打开日志目录
+General	常规
+Network	网络
+Data	数据
+Appearance	外观
+Language	语言
+Launch at Login	开机启动
+Close to Tray	关闭至托盘
+Mixed Port	混合端口
+Allow LAN	局域网共享
+TUN Stack	TUN 协议栈
+Service Mode	免授权服务
+Installed	已安装
+Not Installed	未安装
+Install	安装
+Uninstall	卸载
+Geo Database	Geo 数据库
+Config Folder	配置目录
+Backup & Restore	备份与恢复
+Export...	导出...
+Restore...	恢复...
+Follow System	跟随系统
+Install ClashCraft	安装 ClashCraft
+Uninstall ClashCraft	卸载 ClashCraft
+Browse...	浏览...
+TUN Service	免授权 TUN 服务
+Associate clash:// links	关联 clash:// 链接
+Keep subscriptions and settings	保留订阅与配置数据
+ClashCraft and its system service will be removed.	将移除 ClashCraft 程序与系统服务。
+Local file	本地文件
+{count} nodes	{count} 节点
+{count} conns	{count} 连接
+Total {size}	累计 {size}
+About {mb} MB	约 {mb} MB
+Add	添加
+All	全部
+ClashCraft has been uninstalled.	ClashCraft 已卸载。
+Copy	复制
+Done	完成
+Exported	已导出
+Import Subscription	导入订阅
+Launch	立即启动
+No custom rules	暂无优先规则
+No logs	暂无日志
+No proxy nodes	暂无可用节点
+No rules	暂无规则
+No subscriptions	暂无订阅
+Open	打开
+Optional	可选
+Save	保存
+Search	搜索
+URL cannot be empty	链接不能为空

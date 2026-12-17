@@ -68,10 +68,101 @@ impl ProxySortMode {
     pub const fn label_key(self) -> &'static str {
         match self {
             Self::Default => "Default",
-            Self::Latency => "Latency",
-            Self::Name => "Name",
+            Self::Latency => "By Latency",
+            Self::Name => "By Name",
         }
     }
+}
+
+/// Modal draft state for editing an existing subscription profile's metadata.
+#[derive(Clone, Debug)]
+pub struct EditProfileDialogState {
+    pub profile_id: String,
+    pub name: String,
+    pub url: String,
+    pub is_remote: bool,
+    pub interval_idx: usize,
+    pub error: Option<String>,
+}
+
+/// Modal draft state for creating or editing a user priority rule.
+#[derive(Clone, Debug)]
+pub struct EditRuleDialogState {
+    /// `None` = add new rule at top; `Some(idx)` = update rule at `idx`.
+    pub edit_idx: Option<usize>,
+    pub type_idx: usize,
+    pub payload: String,
+    pub policy: String,
+    pub error: Option<String>,
+}
+
+/// Standard selectable priority rule types.
+pub const RULE_TYPE_OPTIONS: &[&str] = &[
+    "DOMAIN-SUFFIX",
+    "DOMAIN",
+    "DOMAIN-KEYWORD",
+    "PROCESS-NAME",
+    "IP-CIDR",
+    "GEOSITE",
+    "GEOIP",
+];
+
+/// Standard selectable subscription auto-update intervals (in hours, `0` = manual).
+pub const UPDATE_INTERVAL_HOURS: &[u32] = &[0, 6, 12, 24, 72];
+pub const UPDATE_INTERVAL_KEYS: &[&str] = &[
+    "Manual",
+    "Every 6 hours",
+    "Every 12 hours",
+    "Every 24 hours",
+    "Every 72 hours",
+];
+
+/// Sub-tabs inside [`ClashViewTab::Rules`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RulesSubTab {
+    #[default]
+    Priority,
+    All,
+}
+
+/// Copy target for the bottom-left endpoint popover menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyEnvShell {
+    PowerShell,
+    Bash,
+    Cmd,
+    Address,
+}
+
+/// Which single minimalist macOS context menu is currently open.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActiveContextMenu {
+    PortMenu {
+        anchor: egui::Pos2,
+    },
+    ProxyNode {
+        anchor: egui::Pos2,
+        group: String,
+        node: String,
+    },
+    Profile {
+        anchor: egui::Pos2,
+        profile_id: String,
+    },
+    Connection {
+        anchor: egui::Pos2,
+        conn_id: String,
+        host: String,
+        process: String,
+    },
+    PriorityRule {
+        anchor: egui::Pos2,
+        idx: usize,
+    },
+    LogRow {
+        anchor: egui::Pos2,
+        line_text: String,
+    },
 }
 
 /// Modal draft state for importing a remote Clash subscription URL.
@@ -96,69 +187,39 @@ impl Default for AddSubscriptionDialogState {
     }
 }
 
-/// Five clean Navigator sections inside **ClashCraft** (`4 + 1` progressive disclosure).
+/// Seven flat two-character Navigator sections inside **ClashCraft** (`6 + 1`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ClashViewTab {
     #[default]
     Overview,
     Proxies,
     Profiles,
-    Inspector,
+    Connections,
+    Rules,
+    Logs,
     Settings,
 }
 
 impl ClashViewTab {
-    pub const ALL: [Self; 5] = [
+    pub const PRIMARY: [Self; 6] = [
         Self::Overview,
         Self::Proxies,
         Self::Profiles,
-        Self::Inspector,
-        Self::Settings,
+        Self::Connections,
+        Self::Rules,
+        Self::Logs,
     ];
 
     #[must_use]
     pub const fn label_key(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
-            Self::Proxies => "Proxies",
-            Self::Profiles => "Profiles",
-            Self::Inspector => "Inspector",
-            Self::Settings => "Settings",
-        }
-    }
-}
-
-/// Sub-tabs inside [`ClashViewTab::Profiles`] (progressive disclosure: Subscriptions vs Custom Rules vs YAML Override).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ProfilesSubTab {
-    #[default]
-    Subscriptions,
-    CustomRules,
-    YamlOverride,
-}
-
-impl ProfilesSubTab {
-    pub const ALL: [Self; 3] = [Self::Subscriptions, Self::CustomRules, Self::YamlOverride];
-}
-
-/// Unified diagnostics sub-tabs inside [`ClashViewTab::Inspector`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum InspectorSubTab {
-    #[default]
-    Connections,
-    Rules,
-    Logs,
-}
-
-impl InspectorSubTab {
-    pub const ALL: [Self; 3] = [Self::Connections, Self::Rules, Self::Logs];
-
-    #[must_use]
-    pub const fn label_key(self) -> &'static str {
-        match self {
+            Self::Proxies => "Nodes",
+            Self::Profiles => "Subscriptions",
             Self::Connections => "Connections",
             Self::Rules => "Rules",
             Self::Logs => "Logs",
+            Self::Settings => "Settings",
         }
     }
 }
@@ -240,8 +301,7 @@ pub struct ClashPanelHost {
     initialized: bool,
     data_dir: PathBuf,
     pub active_view: ClashViewTab,
-    pub profiles_tab: ProfilesSubTab,
-    pub inspector_tab: InspectorSubTab,
+    pub rules_tab: RulesSubTab,
     pub settings: ClashSettings,
     pub core_probe: Option<CoreProbeResult>,
     pub core_state: CoreState,
@@ -251,16 +311,20 @@ pub struct ClashPanelHost {
     pub selected_group: Option<String>,
     pub collapsed_groups: std::collections::HashSet<String>,
     pub proxy_sort_mode: ProxySortMode,
+    pub proxy_region_filter: String,
     pub node_search_query: String,
     pub profile_search_query: String,
     pub connections: ConnectionsSnapshot,
     pub connection_search_query: String,
+    pub connections_paused: bool,
+    pub selected_connection_id: Option<String>,
     pub rules: Vec<RuleItem>,
     pub rule_search_query: String,
     pub logs: VecDeque<LogEntry>,
     pub log_filter_level: Option<LogLevel>,
     pub log_search_query: String,
     pub log_paused: bool,
+    pub selected_log_idx: Option<usize>,
     pub traffic_history: VecDeque<TrafficSample>,
     pub testing_nodes: std::collections::HashSet<String>,
     pub failed_delay_nodes: std::collections::HashSet<String>,
@@ -274,6 +338,9 @@ pub struct ClashPanelHost {
     pub exit_ip_info: Option<ExitIpInfo>,
     pub exit_ip_probing: bool,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
+    pub edit_profile_dialog: Option<EditProfileDialogState>,
+    pub edit_rule_dialog: Option<EditRuleDialogState>,
+    pub active_menu: Option<ActiveContextMenu>,
     pub quick_sub_url: String,
     pub quick_sub_error: Option<String>,
     pub show_lcd_popover: bool,
@@ -315,8 +382,7 @@ impl ClashPanelHost {
             initialized: false,
             data_dir: default_clash_data_dir(),
             active_view: ClashViewTab::Overview,
-            profiles_tab: ProfilesSubTab::Subscriptions,
-            inspector_tab: InspectorSubTab::Connections,
+            rules_tab: RulesSubTab::Priority,
             settings: ClashSettings::default(),
             core_probe: None,
             core_state: CoreState::Stopped,
@@ -325,17 +391,21 @@ impl ClashPanelHost {
             proxies: ProxiesSnapshot::default(),
             selected_group: None,
             collapsed_groups: std::collections::HashSet::new(),
-            proxy_sort_mode: ProxySortMode::Default,
+            proxy_sort_mode: ProxySortMode::Latency,
+            proxy_region_filter: String::new(),
             node_search_query: String::new(),
             profile_search_query: String::new(),
             connections: ConnectionsSnapshot::default(),
             connection_search_query: String::new(),
+            connections_paused: false,
+            selected_connection_id: None,
             rules: Vec::new(),
             rule_search_query: String::new(),
             logs: VecDeque::with_capacity(LOG_BUFFER_CAP),
             log_filter_level: None,
             log_search_query: String::new(),
             log_paused: false,
+            selected_log_idx: None,
             traffic_history: VecDeque::with_capacity(TRAFFIC_HISTORY_CAP),
             testing_nodes: std::collections::HashSet::new(),
             failed_delay_nodes: std::collections::HashSet::new(),
@@ -349,6 +419,9 @@ impl ClashPanelHost {
             exit_ip_info: None,
             exit_ip_probing: false,
             add_sub_dialog: None,
+            edit_profile_dialog: None,
+            edit_rule_dialog: None,
+            active_menu: None,
             quick_sub_url: String::new(),
             quick_sub_error: None,
             show_lcd_popover: false,
@@ -571,7 +644,6 @@ impl ClashPanelHost {
             return;
         };
         self.active_view = ClashViewTab::Profiles;
-        self.profiles_tab = ProfilesSubTab::Subscriptions;
         self.import_remote_profile(name, url);
         if !self.is_system_proxy_active() && !self.settings.tun_enabled {
             self.toggle_system_proxy(true);
@@ -621,6 +693,96 @@ impl ClashPanelHost {
             if self.is_core_running() {
                 self.hot_reload_active_profile();
             }
+        }
+    }
+
+    pub fn update_custom_rule(
+        &mut self,
+        idx: usize,
+        rule_type: String,
+        payload: String,
+        policy: String,
+    ) {
+        let rt = rule_type.trim().to_ascii_uppercase();
+        let pay = payload.trim().to_owned();
+        let pol = policy.trim().to_owned();
+        if rt.is_empty() || pay.is_empty() || pol.is_empty() {
+            return;
+        }
+        if let Some(rule) = self.settings.custom_rules.get_mut(idx) {
+            rule.rule_type = rt;
+            rule.payload = pay;
+            rule.policy = pol;
+            self.save_settings();
+            if self.is_core_running() {
+                self.hot_reload_active_profile();
+            }
+        }
+    }
+
+    pub fn move_custom_rule_to_top(&mut self, idx: usize) {
+        if idx > 0 && idx < self.settings.custom_rules.len() {
+            let item = self.settings.custom_rules.remove(idx);
+            self.settings.custom_rules.insert(0, item);
+            self.save_settings();
+            if self.is_core_running() {
+                self.hot_reload_active_profile();
+            }
+        }
+    }
+
+    pub fn reorder_custom_rule(&mut self, from: usize, to: usize) {
+        let len = self.settings.custom_rules.len();
+        if from < len && to < len && from != to {
+            let item = self.settings.custom_rules.remove(from);
+            self.settings.custom_rules.insert(to, item);
+            self.save_settings();
+            if self.is_core_running() {
+                self.hot_reload_active_profile();
+            }
+        }
+    }
+
+    /// Updates a stored profile's name, optional remote URL, and auto-update interval.
+    pub fn update_profile_meta(
+        &mut self,
+        id: &str,
+        name: String,
+        url: Option<String>,
+        interval_hours: u32,
+    ) -> Result<(), String> {
+        if self.isolated {
+            if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
+                p.name = name.trim().to_owned();
+                if let Some(u) = url {
+                    let ut = u.trim().to_owned();
+                    p.url = (!ut.is_empty()).then_some(ut);
+                }
+                p.update_interval_hours = interval_hours;
+            }
+            return Ok(());
+        }
+        let store = ProfileStore::new(self.data_dir.clone());
+        let updated = store.update_profile_meta(id, &name, url, interval_hours)?;
+        self.profiles = updated;
+        Ok(())
+    }
+
+    /// Copies a stored profile's YAML file to `dest`.
+    pub fn export_profile_yaml(&mut self, profile_id: &str, dest: &Path) {
+        if self.isolated {
+            return;
+        }
+        let store = ProfileStore::new(self.data_dir.clone());
+        match store.read_yaml(profile_id) {
+            Ok(content) => {
+                if let Err(err) = fs::write(dest, content) {
+                    self.push_error(err.to_string());
+                } else {
+                    self.push_success(crate::i18n::tr("Exported"));
+                }
+            }
+            Err(err) => self.push_error(err),
         }
     }
 
@@ -766,18 +928,28 @@ impl ClashPanelHost {
         self.push_success(crate::i18n::tr("Proxy settings saved"));
     }
 
+    /// Copies a ready-to-paste terminal proxy export command (or raw endpoint) to the clipboard.
+    pub fn copy_proxy_env(&mut self, ctx: &egui::Context, shell: ProxyEnvShell) {
+        let port = self.settings.mixed_port;
+        let text = match shell {
+            ProxyEnvShell::PowerShell => format!(
+                "$env:http_proxy=\"http://127.0.0.1:{port}\"; $env:https_proxy=\"http://127.0.0.1:{port}\"; $env:all_proxy=\"socks5://127.0.0.1:{port}\""
+            ),
+            ProxyEnvShell::Bash => format!(
+                "export http_proxy=http://127.0.0.1:{port} https_proxy=http://127.0.0.1:{port} all_proxy=socks5://127.0.0.1:{port}"
+            ),
+            ProxyEnvShell::Cmd => format!(
+                "set http_proxy=http://127.0.0.1:{port} & set https_proxy=http://127.0.0.1:{port}"
+            ),
+            ProxyEnvShell::Address => format!("127.0.0.1:{port}"),
+        };
+        ctx.copy_text(text);
+        self.push_success(format!("127.0.0.1:{port}"));
+    }
+
     /// Copies a ready-to-paste PowerShell terminal proxy command for the local mixed port.
     pub fn copy_terminal_proxy_command(&mut self, ctx: &egui::Context) {
-        let port = self.settings.mixed_port;
-        let cmd = format!(
-            "$env:http_proxy=\"http://127.0.0.1:{port}\"; $env:https_proxy=\"http://127.0.0.1:{port}\"; $env:all_proxy=\"socks5://127.0.0.1:{port}\""
-        );
-        ctx.copy_text(cmd);
-        let endpoint = format!("127.0.0.1:{port}");
-        self.push_success(crate::i18n::tr_fmt(
-            "Copied terminal proxy command ({0})",
-            &[("0", &endpoint)],
-        ));
+        self.copy_proxy_env(ctx, ProxyEnvShell::PowerShell);
     }
 
     /// Returns the primary selectable proxy group and its currently active node name + latency.
@@ -818,21 +990,18 @@ impl ClashPanelHost {
             }
             ClashViewTab::Proxies => self.refresh_proxies(),
             ClashViewTab::Profiles => self.update_all_remote_profiles(),
-            ClashViewTab::Inspector => match self.inspector_tab {
-                InspectorSubTab::Connections => {
-                    if let Some(client) = self.api_client() {
-                        let tx = self.tx.clone();
-                        let waker = Arc::clone(&self.waker);
-                        thread::spawn(move || {
-                            let _ = tx.send(ClashEvent::ConnectionsLoaded(client.get_connections()));
-                            wake(&waker);
-                        });
-                    }
+            ClashViewTab::Connections => {
+                if let Some(client) = self.api_client() {
+                    let tx = self.tx.clone();
+                    let waker = Arc::clone(&self.waker);
+                    thread::spawn(move || {
+                        let _ = tx.send(ClashEvent::ConnectionsLoaded(client.get_connections()));
+                        wake(&waker);
+                    });
                 }
-                InspectorSubTab::Rules => self.refresh_rules(),
-                InspectorSubTab::Logs => {}
-            },
-            ClashViewTab::Settings => {}
+            }
+            ClashViewTab::Rules => self.refresh_rules(),
+            ClashViewTab::Logs | ClashViewTab::Settings => {}
         }
     }
 
@@ -1776,7 +1945,7 @@ impl ClashPanelHost {
             }
             ClashEvent::RulesLoaded(Ok(rules)) => self.rules = rules,
             ClashEvent::RulesLoaded(Err(err)) => self.push_error(err),
-            ClashEvent::ConnectionsLoaded(Ok(snap)) => self.connections = snap,
+            ClashEvent::ConnectionsLoaded(Ok(snap)) => self.apply_connections_snapshot(snap),
             ClashEvent::ConnectionsLoaded(Err(_)) => {}
             ClashEvent::TrafficTick(sample) => {
                 if self.traffic_history.len() >= TRAFFIC_HISTORY_CAP {
@@ -1903,17 +2072,19 @@ impl ClashPanelHost {
         }
     }
 
+    fn apply_connections_snapshot(&mut self, snap: ConnectionsSnapshot) {
+        if !self.connections_paused {
+            self.connections = snap;
+        }
+    }
+
     fn sync_ws_streams(&mut self, tab_visible: bool) {
         let running = self.is_core_running() && !self.active_controller.is_empty();
         let want_traffic = running && tab_visible;
         let want_connections = running
             && tab_visible
-            && self.active_view == ClashViewTab::Inspector
-            && self.inspector_tab == InspectorSubTab::Connections;
-        let want_logs = running
-            && tab_visible
-            && self.active_view == ClashViewTab::Inspector
-            && self.inspector_tab == InspectorSubTab::Logs;
+            && matches!(self.active_view, ClashViewTab::Overview | ClashViewTab::Connections);
+        let want_logs = running && tab_visible && self.active_view == ClashViewTab::Logs;
 
         if want_traffic && self.traffic_stream.is_none() {
             self.traffic_stream = Some(self.spawn_traffic_stream());

@@ -1,753 +1,554 @@
-//! Overview dashboard: 1-screen smart control hub (zero-friction quick import, proxy takeover,
-//! inline profile update, quick node switch, and compact Xcode Instruments throughput chart).
+//! Minimalist `Overview` view (`01A/B/C`):
+//! - First-run empty state: centered `460px` import subscription card.
+//! - Active state: two 3-row grouped cards on top + spacious live throughput curve card below.
 
-use clashcraft_core::ProxyGroup;
+use clashcraft_core::ProxyMode;
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2,
+    Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
 };
 
-use crate::fonts::{mono_font, paint_centered_galley, paint_galley_in_rect, ui_font};
-use crate::i18n::{format_bytes, format_unix_time, tr, tr_fmt};
+use crate::fonts::{mono_font, paint_centered_galley, ui_font};
+use crate::i18n::{format_bytes, tr, tr_fmt};
 use crate::icons::SfIcon;
 use crate::session::{ClashPanelHost, ClashViewTab};
 use crate::swift_kit::{
-    SwiftButtonStyle, paint_swift_progress_bar, paint_swift_spinner, swift_button, swift_form_row,
-    swift_grouped_card, swift_section_header, swift_text_field, swift_toggle,
+    SwiftButtonStyle, paint_swift_progress_bar, swift_button, swift_grouped_card, swift_icon_btn,
+    swift_segmented, swift_text_field, swift_toggle,
 };
-use crate::views::{
-    FilePickTarget, active_profile_title, swift_detail_scroll, trigger_async_file_pick,
-};
-use crate::xcode_theme::{XcodeTheme, alpha_tint};
+use crate::views::{FilePickTarget, trigger_async_file_pick};
+use crate::xcode_theme::XcodeTheme;
+
+const PAD: f32 = 24.0;
+const CARD_GAP: f32 = 16.0;
+const TOP_ROW_H: f32 = 45.0;
 
 pub fn show_overview_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    swift_detail_scroll(ui, "cc_overview_scroll", |ui, width| {
-        // 0. Zero-friction first-run hero when no subscription has been imported yet
-        if host.profiles.is_empty() {
-            swift_section_header(ui, tr("Quick Import Subscription"), theme);
-            render_quick_import_card(ui, width, host, theme);
-            ui.add_space(16.0);
-        }
+    if host.profiles.is_empty() {
+        show_onboarding_card(ui, host, theme);
+        return;
+    }
 
-        // 1. Top 2-column grid: Network Takeover + Active Profile (with inline Update)
-        if width >= 620.0 {
-            let gap = 14.0;
-            let left_w = ((width - gap) * 0.54).round();
-            let right_w = (width - gap - left_w).max(220.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.vertical(|ui| {
-                    ui.set_width(left_w);
-                    swift_section_header(ui, tr("Network"), theme);
-                    render_proxy_takeover_card(ui, left_w, host, theme);
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(right_w);
-                    swift_section_header(ui, tr("Active Profile"), theme);
-                    render_active_profile_card(ui, right_w, host, theme);
-                });
+    let full = ui.max_rect();
+    let inner = full.shrink(PAD);
+    if inner.width() < 200.0 || inner.height() < 160.0 {
+        return;
+    }
+
+    let top_h = TOP_ROW_H * 3.0;
+    let col_w = ((inner.width() - CARD_GAP) * 0.5).max(200.0);
+
+    // Left 3-row grouped card: System Proxy / TUN Mode / Routing Mode
+    let left_r = Rect::from_min_size(inner.min, Vec2::new(col_w, top_h));
+    ui.scope_builder(UiBuilder::new().max_rect(left_r), |ui| {
+        swift_grouped_card(ui, col_w, theme, |ui, w| {
+            let sys_on = host.is_system_proxy_active();
+            let can_sys = host.is_core_running() || host.is_isolated();
+            overview_kv_row(ui, w, tr("System Proxy"), false, true, theme, |ui| {
+                if swift_toggle(ui, "ov_sys_proxy", sys_on, can_sys, theme) {
+                    host.toggle_system_proxy(!sys_on);
+                }
             });
-        } else {
-            swift_section_header(ui, tr("Network"), theme);
-            render_proxy_takeover_card(ui, width, host, theme);
-            ui.add_space(14.0);
-            swift_section_header(ui, tr("Active Profile"), theme);
-            render_active_profile_card(ui, width, host, theme);
-        }
 
-        // 2. Pinned Primary Proxy Group quick-switch grid (zero extra navigation for 90% daily use)
-        if let Some(primary) = host.primary_group().cloned() {
-            ui.add_space(16.0);
-            render_quick_node_switch_section(ui, width, host, &primary, theme);
-        }
+            let tun_on = host
+                .live_tun_verified
+                .unwrap_or(host.settings.tun_enabled)
+                && (host.is_core_running() || host.is_isolated());
+            overview_kv_row(ui, w, tr("TUN Mode"), false, true, theme, |ui| {
+                if swift_toggle(ui, "ov_tun_mode", tun_on, true, theme) {
+                    host.toggle_tun(!tun_on);
+                }
+            });
 
-        // 3. Compact Xcode Instruments Throughput Card + inline Exit IP Probe
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.set_width(width);
-            ui.label(
-                egui::RichText::new(tr("Traffic & Throughput"))
-                    .font(ui_font(12.0))
-                    .strong()
-                    .color(theme.secondary_label),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let probing = host.exit_ip_probing;
-                if swift_button(
+            let modes = [tr("Rule"), tr("Global"), tr("Direct")];
+            let cur_mode = match host.settings.mode {
+                ProxyMode::Rule => 0,
+                ProxyMode::Global => 1,
+                ProxyMode::Direct => 2,
+            };
+            overview_kv_row(ui, w, tr("Routing Mode"), false, false, theme, |ui| {
+                if let Some(next) = swift_segmented(ui, "ov_mode_seg", &modes, cur_mode, 48.0, theme)
+                {
+                    let m = match next {
+                        1 => ProxyMode::Global,
+                        2 => ProxyMode::Direct,
+                        _ => ProxyMode::Rule,
+                    };
+                    host.switch_mode(m);
+                }
+            });
+        });
+    });
+
+    // Right 3-row grouped card: Current Node / Exit IP / Active Subscription Quota
+    let right_r = Rect::from_min_size(
+        Pos2::new(left_r.max.x + CARD_GAP, inner.min.y),
+        Vec2::new(col_w, top_h),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(right_r), |ui| {
+        swift_grouped_card(ui, col_w, theme, |ui, w| {
+            let active_node = host.active_primary_node();
+            let node_clicked = overview_kv_row(ui, w, tr("Current Node"), true, true, theme, |ui| {
+                if let Some((ref name, delay)) = active_node {
+                    if let Some(ms) = delay {
+                        let dcol = theme.latency_text_color(Some(ms), false);
+                        ui.label(
+                            egui::RichText::new(format!("{ms} ms"))
+                                .font(mono_font(12.0))
+                                .color(dcol),
+                        );
+                    }
+                    ui.label(
+                        egui::RichText::new(name)
+                            .font(ui_font(13.0))
+                            .color(theme.label),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("—")
+                            .font(ui_font(13.0))
+                            .color(theme.tertiary_label),
+                    );
+                }
+            });
+            if node_clicked {
+                host.active_view = ClashViewTab::Proxies;
+                if host.is_core_running() && host.proxies.groups.is_empty() {
+                    host.refresh_proxies();
+                }
+            }
+
+            let exit_info = host.exit_ip_info.clone();
+            let probing = host.exit_ip_probing;
+            overview_kv_row(ui, w, tr("Exit IP"), true, true, theme, |ui| {
+                if swift_icon_btn(
                     ui,
-                    if probing {
-                        tr("Probing...")
-                    } else {
-                        tr("Check Exit IP")
-                    },
-                    SwiftButtonStyle::Bordered,
-                    Some(SfIcon::Network),
-                    92.0,
-                    !probing,
+                    "ov_probe_ip",
+                    SfIcon::Refresh,
+                    false,
+                    probing,
+                    !probing && host.is_core_running(),
                     theme,
                 ) {
                     host.probe_exit_ip_now();
                 }
-                if let Some(ref info) = host.exit_ip_info {
-                    let badge_txt = info.compact_label();
-                    let g = ui
-                        .painter()
-                        .layout_no_wrap(badge_txt, mono_font(10.5), theme.green);
-                    let bw = g.size().x + 14.0;
-                    let (br, _) = ui.allocate_exact_size(Vec2::new(bw, 22.0), Sense::hover());
-                    ui.painter()
-                        .rect_filled(br, CornerRadius::same(6), alpha_tint(theme.green, 24));
-                    paint_galley_in_rect(ui.painter(), br, g, theme.green);
-                }
-            });
-        });
-        ui.add_space(6.0);
-        render_instruments_traffic_card(ui, width, host, theme);
-    });
-}
-
-fn render_quick_import_card(
-    ui: &mut Ui,
-    width: f32,
-    host: &mut ClashPanelHost,
-    theme: &XcodeTheme,
-) {
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
-
-            ui.label(
-                egui::RichText::new(tr(
-                    "Paste a Clash / Mihomo subscription link to start immediately",
-                ))
-                .font(ui_font(12.0))
-                .color(theme.secondary_label),
-            );
-            ui.add_space(8.0);
-
-            let btn_import_w = 104.0;
-            let btn_yaml_w = 122.0;
-            let gap = 8.0;
-            let field_w = (inner_w - btn_import_w - btn_yaml_w - gap * 2.0).max(120.0);
-            let mut submit = false;
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                let out = swift_text_field(
-                    ui,
-                    "ov_quick_sub_url",
-                    &mut host.quick_sub_url,
-                    "https://example.com/api/v1/client/subscribe?token=...",
-                    field_w,
-                    host.quick_sub_error.is_some(),
-                    theme,
-                );
-                if out.changed {
-                    host.quick_sub_error = None;
-                }
-                if out.submitted {
-                    submit = true;
-                }
-                if swift_button(
-                    ui,
-                    tr("Import & Enable"),
-                    SwiftButtonStyle::Prominent,
-                    Some(SfIcon::Plus),
-                    btn_import_w,
-                    host.busy_label.is_none(),
-                    theme,
-                ) {
-                    submit = true;
-                }
-                if swift_button(
-                    ui,
-                    tr("Import YAML..."),
-                    SwiftButtonStyle::Bordered,
-                    Some(SfIcon::DocBadge),
-                    btn_yaml_w,
-                    host.busy_label.is_none(),
-                    theme,
-                ) {
-                    trigger_async_file_pick(ui.ctx(), FilePickTarget::LocalYaml);
-                }
-            });
-
-            if let Some(ref err) = host.quick_sub_error {
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(err).font(ui_font(11.5)).color(theme.red));
-            }
-
-            if submit {
-                let url = host.quick_sub_url.trim().to_owned();
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    host.quick_sub_url.clear();
-                    host.quick_sub_error = None;
-                    host.import_remote_profile(None, url);
-                    if !host.is_system_proxy_active() && !host.settings.tun_enabled {
-                        host.toggle_system_proxy(true);
+                let text = if let Some(ref info) = exit_info {
+                    let loc = if !info.city.is_empty() {
+                        &info.city
+                    } else {
+                        &info.country_code
+                    };
+                    if loc.is_empty() {
+                        info.ip.clone()
+                    } else {
+                        format!("{}  ·  {loc}", info.ip)
                     }
                 } else {
-                    host.quick_sub_error =
-                        Some(tr("Subscription URL must start with http:// or https://").to_owned());
-                }
-            }
-        });
-}
-
-fn render_proxy_takeover_card(
-    ui: &mut Ui,
-    width: f32,
-    host: &mut ClashPanelHost,
-    theme: &XcodeTheme,
-) {
-    swift_grouped_card(ui, width, theme, |ui, w| {
-        let sys_on = host.is_system_proxy_active()
-            || (host.is_isolated() && host.settings.system_proxy_enabled);
-        swift_form_row(
-            ui,
-            w,
-            tr("System Proxy"),
-            Some(tr(
-                "Route Windows WinINet / browser traffic through local mixed port",
-            )),
-            true,
-            theme,
-            |ui| {
-                if swift_toggle(ui, "ov_sys_proxy_sw", sys_on, true, theme) {
-                    host.toggle_system_proxy(!sys_on);
-                }
-            },
-        );
-
-        let tun_on = host
-            .live_tun_verified
-            .unwrap_or(host.settings.tun_enabled);
-        let can_tun = host.can_use_tun();
-        let tun_sub = if can_tun {
-            if tun_on && host.is_core_running() {
-                tr("Virtual NIC active")
-            } else {
-                tr("Capture all TCP/UDP system traffic at L3")
-            }
-        } else {
-            tr("Requires Administrator privileges")
-        };
-
-        swift_form_row(
-            ui,
-            w,
-            tr("TUN Virtual NIC"),
-            Some(tun_sub),
-            false,
-            theme,
-            |ui| {
-                if can_tun {
-                    if swift_toggle(ui, "ov_tun_sw", tun_on, true, theme) {
-                        host.toggle_tun(!tun_on);
-                    }
-                } else if swift_button(
-                    ui,
-                    tr("Relaunch as Admin"),
-                    SwiftButtonStyle::Bordered,
-                    Some(SfIcon::Shield),
-                    118.0,
-                    true,
-                    theme,
-                ) {
-                    host.relaunch_elevated_for_tun();
-                }
-            },
-        );
-    });
-}
-
-fn render_active_profile_card(
-    ui: &mut Ui,
-    width: f32,
-    host: &mut ClashPanelHost,
-    theme: &XcodeTheme,
-) {
-    let active_prof = host
-        .settings
-        .active_profile_id
-        .as_deref()
-        .and_then(|id| host.profiles.iter().find(|p| p.id == id))
-        .or_else(|| host.profiles.first())
-        .cloned();
-
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(16, 13))
-        .show(ui, |ui| {
-            ui.set_width((width - 32.0).max(120.0));
-            ui.set_min_height(82.0);
-
-            ui.horizontal(|ui| {
-                let title = active_profile_title(host);
-                ui.label(
-                    egui::RichText::new(title)
-                        .font(ui_font(13.5))
-                        .strong()
-                        .color(theme.label),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if swift_button(
-                        ui,
-                        tr("Manage"),
-                        SwiftButtonStyle::Bordered,
-                        None,
-                        60.0,
-                        true,
-                        theme,
-                    ) {
-                        host.active_view = ClashViewTab::Profiles;
-                    }
-                    if let Some(ref prof) = active_prof
-                        && prof.url.is_some()
-                        && swift_button(
-                            ui,
-                            tr("Update"),
-                            SwiftButtonStyle::Bordered,
-                            Some(SfIcon::Refresh),
-                            72.0,
-                            host.busy_label.is_none(),
-                            theme,
-                        )
-                    {
-                        host.update_profile(prof.id.clone());
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-            if let Some(prof) = active_prof {
-                let n_str = prof.node_count.to_string();
-                let nodes_lbl = tr_fmt("{0} nodes", &[("0", &n_str)]);
-                let kind_lbl = if prof.url.is_some() {
-                    tr("Subscription")
-                } else {
-                    tr("Local YAML")
+                    "—".to_owned()
                 };
-                ui.label(
-                    egui::RichText::new(format!("{kind_lbl} · {nodes_lbl}"))
-                        .font(ui_font(11.5))
-                        .color(theme.secondary_label),
-                );
+                let col = if exit_info.is_some() {
+                    theme.label
+                } else {
+                    theme.tertiary_label
+                };
+                ui.label(egui::RichText::new(text).font(mono_font(12.0)).color(col));
+            });
 
-                if let Some(info) = prof.userinfo
-                    && info.total > 0
+            let active_prof = host
+                .settings
+                .active_profile_id
+                .as_deref()
+                .and_then(|id| host.profiles.iter().find(|p| p.id == id))
+                .or_else(|| host.profiles.first())
+                .cloned();
+            let prof_label = active_prof
+                .as_ref()
+                .map_or_else(|| tr("Subscriptions").to_owned(), |p| p.name.clone());
+            overview_kv_row(ui, w, &prof_label, true, false, theme, |ui| {
+                if let Some(ref prof) = active_prof
+                    && let Some(ui_info) = prof.userinfo
+                    && ui_info.total > 0
                 {
-                    ui.add_space(8.0);
-                    let (bar_r, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 6.0),
-                        Sense::hover(),
+                    let quota_txt = format!(
+                        "{} / {}",
+                        format_bytes(ui_info.used_bytes()),
+                        format_bytes(ui_info.total)
                     );
+                    ui.label(
+                        egui::RichText::new(quota_txt)
+                            .font(mono_font(12.0))
+                            .color(theme.label),
+                    );
+                    ui.add_space(4.0);
+                    let (bar_r, _) = ui.allocate_exact_size(Vec2::new(68.0, 12.0), Sense::hover());
                     paint_swift_progress_bar(
                         ui,
                         ui.painter(),
-                        bar_r,
-                        Some(info.used_fraction()),
+                        Rect::from_center_size(bar_r.center(), Vec2::new(68.0, 4.0)),
+                        Some(ui_info.used_fraction()),
                         theme,
                     );
-                    ui.add_space(4.0);
-                    let quota_line = if let Some(exp) = info.expire_unix {
-                        let d = format_unix_time(exp);
-                        let exp_s = tr_fmt("Expires {0}", &[("0", &d)]);
-                        format!(
-                            "{} / {} · {exp_s}",
-                            format_bytes(info.used_bytes()),
-                            format_bytes(info.total)
-                        )
-                    } else {
-                        format!(
-                            "{} / {}",
-                            format_bytes(info.used_bytes()),
-                            format_bytes(info.total)
-                        )
-                    };
+                } else {
                     ui.label(
-                        egui::RichText::new(quota_line)
-                            .font(mono_font(10.5))
-                            .color(theme.secondary_label),
+                        egui::RichText::new(tr("Local file"))
+                            .font(ui_font(12.0))
+                            .color(theme.tertiary_label),
                     );
                 }
-            } else {
-                ui.label(
-                    egui::RichText::new(tr(
-                        "Import a remote Clash / Mihomo subscription link or a local YAML file to begin routing.",
-                    ))
-                    .font(ui_font(11.5))
-                    .color(theme.secondary_label),
-                );
-            }
-        });
-}
-
-fn render_quick_node_switch_section(
-    ui: &mut Ui,
-    width: f32,
-    host: &mut ClashPanelHost,
-    group: &ProxyGroup,
-    theme: &XcodeTheme,
-) {
-    // Section header with inline Test Latency & All Nodes shortcut
-    ui.horizontal(|ui| {
-        ui.set_width(width);
-        ui.label(
-            egui::RichText::new(format!("{} · {}", tr("Quick Node Switch"), group.name))
-                .font(ui_font(12.0))
-                .strong()
-                .color(theme.secondary_label),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if swift_button(
-                ui,
-                tr("All Nodes"),
-                SwiftButtonStyle::Subtle,
-                Some(SfIcon::ChevronRight),
-                74.0,
-                true,
-                theme,
-            ) {
-                host.active_view = ClashViewTab::Proxies;
-            }
-            let testing = host.testing_group.as_deref() == Some(group.name.as_str());
-            if swift_button(
-                ui,
-                if testing {
-                    tr("Testing...")
-                } else {
-                    tr("Test Latency")
-                },
-                SwiftButtonStyle::Bordered,
-                Some(SfIcon::Bolt),
-                76.0,
-                !testing,
-                theme,
-            ) {
-                host.test_group_delay(group.name.clone());
-            }
+            });
         });
     });
-    ui.add_space(6.0);
 
-    // Pick up to 8 representative nodes (always including the active node `group.now`)
-    let mut picked: Vec<String> = Vec::with_capacity(8);
-    if !group.now.is_empty() && group.all.iter().any(|n| n == &group.now) {
-        picked.push(group.now.clone());
-    }
-    for name in &group.all {
-        if picked.len() >= 8 {
-            break;
-        }
-        if !picked.iter().any(|p| p == name) {
-            picked.push(name.clone());
-        }
-    }
-
-    let selectable = group.group_type.is_selectable();
-
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
-            let grid_w = (width - 24.0).max(200.0);
-            ui.set_width(grid_w);
-
-            let gap = 8.0;
-            let cols = if grid_w >= 680.0 {
-                4
-            } else if grid_w >= 460.0 {
-                3
-            } else {
-                2
-            };
-            let card_w = ((grid_w - gap * (cols - 1) as f32) / cols as f32)
-                .floor()
-                .max(112.0);
-
-            ui.spacing_mut().item_spacing.y = gap;
-            for chunk in picked.chunks(cols) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for node_name in chunk {
-                        render_quick_node_chip(ui, card_w, host, group, node_name, selectable, theme);
-                    }
-                });
-            }
-        });
+    // Bottom spacious live throughput chart card
+    let chart_top = left_r.max.y + CARD_GAP;
+    let chart_h = (inner.max.y - chart_top).max(160.0);
+    let chart_card_r = Rect::from_min_size(Pos2::new(inner.min.x, chart_top), Vec2::new(inner.width(), chart_h));
+    render_traffic_chart_card(ui, chart_card_r, host, theme);
 }
 
-fn render_quick_node_chip(
+fn overview_kv_row(
     ui: &mut Ui,
-    card_w: f32,
-    host: &mut ClashPanelHost,
-    group: &ProxyGroup,
-    node_name: &str,
-    selectable: bool,
+    width: f32,
+    label: &str,
+    muted_label: bool,
+    has_divider: bool,
     theme: &XcodeTheme,
-) {
-    let is_selected = group.now == node_name;
-    let is_testing = host.testing_nodes.contains(node_name);
-    let delay_ms = host.proxies.nodes.get(node_name).and_then(|n| n.delay_ms);
+    control: impl FnOnce(&mut Ui),
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, TOP_ROW_H), Sense::click());
 
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, 36.0), Sense::hover());
-
-    let pill_w = 48.0;
-    let pill_r = Rect::from_min_size(
-        Pos2::new(rect.max.x - pill_w - 7.0, rect.center().y - 9.5),
-        Vec2::new(pill_w, 19.0),
+    let ctrl_r = Rect::from_min_max(
+        Pos2::new(rect.min.x + 116.0, rect.min.y),
+        Pos2::new(rect.max.x - 16.0, rect.max.y),
     );
-    let pill_resp = ui
-        .interact(
-            pill_r,
-            ui.scope_id().with(("ov_qnode_lat", &group.name, node_name)),
-            Sense::click(),
-        )
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(tr("Test Latency"));
+    ui.scope_builder(UiBuilder::new().max_rect(ctrl_r), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            control(ui);
+        });
+    });
 
-    let card_resp = ui.interact(
-        rect,
-        ui.scope_id().with(("ov_qnode_card", &group.name, node_name)),
-        if selectable {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let card_resp = if selectable {
-        card_resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        card_resp
-    };
-
-    let p = ui.painter();
-    let fill = if is_selected {
-        theme.accent_soft
-    } else if selectable && card_resp.hovered() && !pill_resp.hovered() {
-        theme.hover_bg
-    } else if theme.is_dark {
-        Color32::from_rgb(0x1D, 0x1E, 0x23)
-    } else {
-        Color32::from_rgb(0xFA, 0xFA, 0xFC)
-    };
-    let stroke = if is_selected {
-        Stroke::new(1.4, theme.accent)
-    } else {
-        Stroke::new(1.0, theme.hairline)
-    };
-    p.rect(rect, CornerRadius::same(7), fill, stroke, StrokeKind::Inside);
-
-    let (lat_fg, lat_bg) = theme.latency_colors(delay_ms, false);
-    p.rect_filled(pill_r, CornerRadius::same(5), lat_bg);
-    if is_testing {
-        paint_swift_spinner(ui, p, pill_r.center(), 4.6, theme.accent);
-    } else {
-        let txt = match delay_ms {
-            Some(ms) => format!("{ms}ms"),
-            None => "—".to_owned(),
-        };
-        let lg = p.layout_no_wrap(txt, mono_font(10.0), lat_fg);
-        paint_galley_in_rect(p, pill_r, lg, lat_fg);
-    }
-
-    let text_left = if is_selected {
-        p.circle_filled(Pos2::new(rect.min.x + 11.0, rect.center().y), 3.1, theme.accent);
-        rect.min.x + 19.0
-    } else {
-        rect.min.x + 10.0
-    };
-    let clip = Rect::from_min_max(
-        Pos2::new(text_left, rect.min.y),
-        Pos2::new((pill_r.min.x - 5.0).max(text_left + 12.0), rect.max.y),
-    );
-    let tp = ui.painter_at(clip);
-    let fg = if is_selected {
-        theme.accent
+    let fg = if muted_label {
+        theme.secondary_label
     } else {
         theme.label
     };
-    let ng = tp.layout_no_wrap(node_name.to_owned(), ui_font(12.0), fg);
-    paint_centered_galley(&tp, text_left, rect.center().y, ng, fg);
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), ui_font(13.0), fg);
+    let clip = Rect::from_min_max(
+        Pos2::new(rect.min.x + 16.0, rect.min.y),
+        Pos2::new(rect.min.x + 124.0, rect.max.y),
+    );
+    let tp = ui.painter_at(clip);
+    paint_centered_galley(&tp, rect.min.x + 16.0, rect.center().y, g, fg);
 
-    if pill_resp.clicked() {
-        host.test_node_delay(node_name.to_owned());
-    } else if selectable && card_resp.clicked() && !is_selected {
-        host.selected_group = Some(group.name.clone());
-        host.select_node(group.name.clone(), node_name.to_owned());
+    if has_divider {
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.min.x + 16.0, rect.max.y - 0.5),
+                Pos2::new(rect.max.x, rect.max.y - 0.5),
+            ],
+            Stroke::new(1.0, theme.hairline),
+        );
     }
+
+    resp.clicked()
 }
 
-fn render_instruments_traffic_card(
+fn render_traffic_chart_card(
     ui: &mut Ui,
-    width: f32,
-    host: &ClashPanelHost,
-    theme: &XcodeTheme,
-) {
-    let latest = host.traffic_history.back().copied().unwrap_or_default();
-    let up_rate = format!("{}/s", format_bytes(latest.up_bytes_per_sec));
-    let down_rate = format!("{}/s", format_bytes(latest.down_bytes_per_sec));
-    let total_up = format_bytes(host.connections.upload_total);
-    let total_down = format_bytes(host.connections.download_total);
-    let sockets = host.connections.connections.len().to_string();
-
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            let inner_w = (width - 32.0).max(200.0);
-            ui.set_width(inner_w);
-
-            let metrics: [(&str, String, Color32); 5] = [
-                (tr("Download"), down_rate, theme.accent),
-                (tr("Upload"), up_rate, theme.indigo),
-                (tr("Total Download"), total_down, theme.label),
-                (tr("Total Upload"), total_up, theme.label),
-                (tr("Active Sockets"), sockets, theme.label),
-            ];
-            let col_w = inner_w / metrics.len() as f32;
-            let (hdr_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 38.0), Sense::hover());
-            for (idx, (lbl, val, col)) in metrics.iter().enumerate() {
-                let x = hdr_r.min.x + idx as f32 * col_w;
-                if idx > 0 {
-                    ui.painter().line_segment(
-                        [
-                            Pos2::new(x - 8.0, hdr_r.min.y + 4.0),
-                            Pos2::new(x - 8.0, hdr_r.max.y - 4.0),
-                        ],
-                        Stroke::new(1.0, theme.hairline),
-                    );
-                }
-                let lg = ui
-                    .painter()
-                    .layout_no_wrap((*lbl).to_owned(), ui_font(11.0), theme.secondary_label);
-                paint_centered_galley(
-                    ui.painter(),
-                    x,
-                    hdr_r.min.y + 8.5,
-                    lg,
-                    theme.secondary_label,
-                );
-                let vg = ui
-                    .painter()
-                    .layout_no_wrap(val.clone(), mono_font(13.5), *col);
-                paint_centered_galley(ui.painter(), x, hdr_r.min.y + 27.5, vg, *col);
-            }
-
-            ui.add_space(10.0);
-            let (plot_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 96.0), Sense::hover());
-            paint_instruments_chart(ui.painter(), plot_r, host, theme);
-        });
-}
-
-fn paint_instruments_chart(
-    painter: &egui::Painter,
     rect: Rect,
     host: &ClashPanelHost,
     theme: &XcodeTheme,
 ) {
-    let chart_bg = if theme.is_dark {
-        Color32::from_rgb(0x1B, 0x1C, 0x21)
-    } else {
-        Color32::from_rgb(0xF8, 0xF9, 0xFC)
-    };
-    painter.rect(
+    let p = ui.painter();
+    p.rect(
         rect,
-        CornerRadius::same(7),
-        chart_bg,
-        Stroke::new(1.0, theme.hairline),
+        CornerRadius::same(10),
+        theme.card_bg,
+        Stroke::new(1.0, theme.card_border),
         StrokeKind::Inside,
     );
 
-    let pad = rect.shrink2(Vec2::new(10.0, 10.0));
-    if pad.width() < 20.0 || pad.height() < 20.0 {
+    let latest = host.traffic_history.back().copied().unwrap_or_default();
+    let down_txt = format!("↓ {}/s", format_bytes(latest.down_bytes_per_sec));
+    let up_txt = format!("↑ {}/s", format_bytes(latest.up_bytes_per_sec));
+
+    // Top metadata line inside card
+    let meta_y = rect.min.y + 28.0;
+    let mut x = rect.min.x + 20.0;
+    p.circle_filled(Pos2::new(x + 4.0, meta_y), 3.6, theme.accent);
+    x += 13.0;
+    let dg = p.layout_no_wrap(down_txt, mono_font(14.5), theme.label);
+    let dw = dg.size().x;
+    paint_centered_galley(p, x, meta_y, dg, theme.label);
+    x += dw + 22.0;
+
+    p.circle_filled(Pos2::new(x + 4.0, meta_y), 3.6, theme.indigo);
+    x += 13.0;
+    let ug = p.layout_no_wrap(up_txt, mono_font(12.5), theme.secondary_label);
+    paint_centered_galley(p, x, meta_y, ug, theme.secondary_label);
+
+    // Right metadata: connections count & total traffic
+    let total_bytes = host
+        .connections
+        .download_total
+        .saturating_add(host.connections.upload_total);
+    let conn_s = tr_fmt("{count} conns", &[("count", &host.connections.connections.len())]);
+    let tot_s = tr_fmt("Total {size}", &[("size", &format_bytes(total_bytes))]);
+    let right_txt = format!("{conn_s}  ·  {tot_s}");
+    let rg = p.layout_no_wrap(right_txt, mono_font(11.5), theme.tertiary_label);
+    paint_centered_galley(
+        p,
+        rect.max.x - 20.0 - rg.size().x,
+        meta_y,
+        rg,
+        theme.tertiary_label,
+    );
+
+    // Plot region
+    let label_w = 64.0;
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.min.x + 20.0, rect.min.y + 72.0),
+        Pos2::new((rect.max.x - 20.0 - label_w).max(rect.min.x + 80.0), rect.max.y - 36.0),
+    );
+    if plot.height() < 40.0 || plot.width() < 60.0 {
         return;
     }
 
-    for i in 1..4 {
-        let y = pad.min.y + pad.height() * (i as f32 / 4.0);
-        painter.line_segment(
-            [Pos2::new(pad.min.x, y), Pos2::new(pad.max.x, y)],
-            Stroke::new(1.0, alpha_tint(theme.hairline, 160)),
-        );
-    }
-
-    let max_bps = host
+    let raw_peak = host
         .traffic_history
         .iter()
         .map(|s| s.down_bytes_per_sec.max(s.up_bytes_per_sec))
         .max()
-        .unwrap_or(0)
-        .max(16 * 1024);
+        .unwrap_or(0);
+    let nice_max = nice_bandwidth_ceil(raw_peak);
 
-    let cap = 60usize;
-    let len = host.traffic_history.len();
-    let offset = cap.saturating_sub(len);
-
-    let mut down_pts = Vec::with_capacity(cap);
-    let mut up_pts = Vec::with_capacity(cap);
-
-    for slot in 0..cap {
-        let x = pad.min.x + (slot as f32 / (cap - 1) as f32) * pad.width();
-        let sample = if slot < offset {
-            clashcraft_core::TrafficSample::default()
-        } else {
-            host.traffic_history
-                .get(slot - offset)
-                .copied()
-                .unwrap_or_default()
-        };
-        let dy = pad.max.y
-            - ((sample.down_bytes_per_sec as f32 / max_bps as f32).clamp(0.0, 1.0) * pad.height());
-        let uy = pad.max.y
-            - ((sample.up_bytes_per_sec as f32 / max_bps as f32).clamp(0.0, 1.0) * pad.height());
-        down_pts.push(Pos2::new(x, dy));
-        up_pts.push(Pos2::new(x, uy));
+    // 3 horizontal gridlines (top / mid / 0) with right-aligned mono labels
+    let ticks = [
+        (0.0, format!("{}/s", format_bytes(nice_max))),
+        (0.5, format!("{}/s", format_bytes(nice_max / 2))),
+        (1.0, "0".to_owned()),
+    ];
+    for (frac, lbl) in ticks {
+        let y = plot.min.y + plot.height() * frac;
+        p.line_segment(
+            [Pos2::new(plot.min.x, y), Pos2::new(plot.max.x, y)],
+            Stroke::new(1.0, theme.hairline),
+        );
+        let lg = p.layout_no_wrap(lbl, mono_font(10.5), theme.tertiary_label);
+        paint_centered_galley(p, rect.max.x - 20.0 - lg.size().x, y, lg, theme.tertiary_label);
     }
 
-    let fill_col = alpha_tint(theme.accent, if theme.is_dark { 38 } else { 26 });
-    for pair in down_pts.windows(2) {
-        let p0 = pair[0];
-        let p1 = pair[1];
-        if p0.y < pad.max.y - 0.5 || p1.y < pad.max.y - 0.5 {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    p0,
-                    p1,
-                    Pos2::new(p1.x, pad.max.y),
-                    Pos2::new(p0.x, pad.max.y),
-                ],
-                fill_col,
-                Stroke::NONE,
-            ));
+    let n = host.traffic_history.len();
+    if n < 2 {
+        return;
+    }
+
+    let max_f = nice_max.max(1) as f32;
+    let map_pt = |idx: usize, val: u64| -> Pos2 {
+        let tx = idx as f32 / (n - 1) as f32;
+        let ty = (val as f32 / max_f).clamp(0.0, 1.0);
+        Pos2::new(plot.min.x + tx * plot.width(), plot.max.y - ty * plot.height())
+    };
+
+    let down_pts: Vec<Pos2> = host
+        .traffic_history
+        .iter()
+        .enumerate()
+        .map(|(i, s)| map_pt(i, s.down_bytes_per_sec))
+        .collect();
+    let up_pts: Vec<Pos2> = host
+        .traffic_history
+        .iter()
+        .enumerate()
+        .map(|(i, s)| map_pt(i, s.up_bytes_per_sec))
+        .collect();
+
+    let clip_p = ui.painter_at(plot.expand(2.0));
+    clip_p.add(Shape::line(
+        smooth_catmull_rom(&up_pts, plot.min.y, plot.max.y),
+        Stroke::new(1.4, theme.indigo),
+    ));
+    clip_p.add(Shape::line(
+        smooth_catmull_rom(&down_pts, plot.min.y, plot.max.y),
+        Stroke::new(1.9, theme.accent),
+    ));
+}
+
+fn nice_bandwidth_ceil(peak: u64) -> u64 {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    let steps = [
+        64 * KB,
+        128 * KB,
+        256 * KB,
+        512 * KB,
+        MB,
+        2 * MB,
+        5 * MB,
+        10 * MB,
+        20 * MB,
+        30 * MB,
+        50 * MB,
+        100 * MB,
+        200 * MB,
+        500 * MB,
+        1024 * MB,
+    ];
+    for s in steps {
+        if peak <= (s * 4) / 5 {
+            return s;
         }
     }
+    peak.saturating_mul(5) / 4
+}
 
-    painter.add(Shape::line(down_pts, Stroke::new(1.8, theme.accent)));
-    painter.add(Shape::line(up_pts, Stroke::new(1.5, theme.indigo)));
+fn smooth_catmull_rom(pts: &[Pos2], min_y: f32, max_y: f32) -> Vec<Pos2> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len() * 4);
+    for i in 0..pts.len() - 1 {
+        let p0 = if i == 0 { pts[0] } else { pts[i - 1] };
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = if i + 2 < pts.len() {
+            pts[i + 2]
+        } else {
+            pts[pts.len() - 1]
+        };
+        for step in 0..4 {
+            let t = step as f32 * 0.25;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let x = 0.5
+                * ((2.0 * p1.x)
+                    + (-p0.x + p2.x) * t
+                    + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2
+                    + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3);
+            let y = 0.5
+                * ((2.0 * p1.y)
+                    + (-p0.y + p2.y) * t
+                    + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2
+                    + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3);
+            out.push(Pos2::new(x, y.clamp(min_y, max_y)));
+        }
+    }
+    if let Some(&last) = pts.last() {
+        out.push(last);
+    }
+    out
+}
 
-    let scale_lbl = format!("max {}/s", format_bytes(max_bps));
-    let sg = painter.layout_no_wrap(scale_lbl, mono_font(10.0), theme.tertiary_label);
-    paint_centered_galley(
-        painter,
-        pad.max.x - sg.size().x,
-        pad.min.y + 5.0,
-        sg,
-        theme.tertiary_label,
-    );
+fn show_onboarding_card(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
+    let full = ui.max_rect();
+    let card_w = 460.0_f32.min(full.width() - 48.0).max(280.0);
+    let card_h = 172.0;
+    let card_r = Rect::from_center_size(full.center(), Vec2::new(card_w, card_h));
+
+    ui.scope_builder(UiBuilder::new().max_rect(card_r), |ui| {
+        Frame::NONE
+            .fill(theme.card_bg)
+            .stroke(Stroke::new(1.0, theme.card_border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(24))
+            .show(ui, |ui| {
+                let inner_w = card_w - 48.0;
+                ui.set_width(inner_w);
+                ui.label(
+                    egui::RichText::new(tr("Import Subscription"))
+                        .font(ui_font(15.0))
+                        .strong()
+                        .color(theme.label),
+                );
+                ui.add_space(16.0);
+
+                let mut submit = false;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let field_w = (inner_w - 72.0).max(120.0);
+                    let has_err = host.quick_sub_error.is_some();
+                    let out = swift_text_field(
+                        ui,
+                        "onb_sub_url",
+                        &mut host.quick_sub_url,
+                        "https://...",
+                        field_w,
+                        has_err,
+                        theme,
+                    );
+                    if out.changed {
+                        host.quick_sub_error = None;
+                    }
+                    if out.submitted {
+                        submit = true;
+                    }
+                    let can_go = !host.quick_sub_url.trim().is_empty();
+                    if swift_button(
+                        ui,
+                        tr("Import"),
+                        SwiftButtonStyle::Prominent,
+                        None,
+                        64.0,
+                        can_go,
+                        theme,
+                    ) {
+                        submit = true;
+                    }
+                });
+                if submit {
+                    let url = host.quick_sub_url.trim().to_owned();
+                    if !url.is_empty() {
+                        host.quick_sub_error = None;
+                        host.import_remote_profile(None, url);
+                        host.quick_sub_url.clear();
+                    }
+                }
+
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if swift_button(
+                        ui,
+                        tr("Paste from Clipboard"),
+                        SwiftButtonStyle::Subtle,
+                        None,
+                        98.0,
+                        true,
+                        theme,
+                    ) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    }
+                    if swift_button(
+                        ui,
+                        tr("Choose Local File..."),
+                        SwiftButtonStyle::Subtle,
+                        None,
+                        108.0,
+                        true,
+                        theme,
+                    ) {
+                        trigger_async_file_pick(ui.ctx(), FilePickTarget::LocalYaml);
+                    }
+                });
+
+                // Consume Paste event if user clicked "Paste from Clipboard"
+                let pasted = ui.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Paste(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(txt) = pasted {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() && host.quick_sub_url.trim().is_empty() {
+                        host.quick_sub_url = trimmed.to_owned();
+                    }
+                }
+            });
+    });
+
+    let _ = CursorIcon::Default;
 }

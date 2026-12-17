@@ -122,12 +122,22 @@ impl ClashCraftEframeApp {
             .unwrap_or(self.host.settings.tun_enabled)
             && (self.host.is_core_running() || self.host.is_isolated());
         let tip = format!("ClashCraft · {}", self.host.status_summary());
+        let (primary_group, active_node, quick_nodes) = self.host.primary_group().map_or_else(
+            || (String::new(), String::new(), Vec::new()),
+            |g| {
+                let nodes: Vec<String> = g.all.iter().take(16).cloned().collect();
+                (g.name.clone(), g.now.clone(), nodes)
+            },
+        );
         TrayVisualState {
             system_proxy: self.host.is_system_proxy_active(),
             tun_enabled: tun_on,
             proxy_mode: mode_u8,
             is_zh: is_zh(),
             tooltip: tip,
+            primary_group,
+            active_node,
+            quick_nodes,
         }
     }
 
@@ -191,6 +201,9 @@ impl ClashCraftEframeApp {
                         _ => ProxyMode::Rule,
                     };
                     self.host.switch_mode(mode);
+                }
+                TrayAction::SelectNode(group, node) => {
+                    self.host.select_node(group, node);
                 }
                 TrayAction::QuitApp => {
                     self.quit_requested = true;
@@ -390,8 +403,8 @@ pub(crate) fn clamp_wgpu_setup_device_limits(wgpu_setup: &mut eframe::egui_wgpu:
 pub fn run_clashcraft_app(opts: ClashLaunchOptions) -> eframe::Result {
     let mut viewport = ViewportBuilder::default()
         .with_title("ClashCraft")
-        .with_inner_size([1060.0, 680.0])
-        .with_min_inner_size([760.0, 500.0])
+        .with_inner_size([1040.0, 680.0])
+        .with_min_inner_size([780.0, 520.0])
         .with_decorations(false);
     if let Some(icon) = decode_embedded_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));

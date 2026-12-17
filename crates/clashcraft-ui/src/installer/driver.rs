@@ -29,7 +29,8 @@ use crate::fonts::ensure_fonts_installed;
 use crate::icons::decode_embedded_app_icon;
 use crate::xcode_theme::XcodeTheme;
 
-pub const SETUP_WINDOW_SIZE: [f32; 2] = [780.0, 490.0];
+pub const SETUP_WINDOW_SIZE: [f32; 2] = [564.0, 328.0];
+pub const UNINSTALL_WINDOW_SIZE: [f32; 2] = [564.0, 248.0];
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HKCU_UNINSTALL_KEY: &str =
@@ -139,6 +140,8 @@ pub struct InstallerSession {
     pub install_dir_input: String,
     pub create_desktop_shortcut: bool,
     pub launch_at_signin: bool,
+    pub install_tun_service: bool,
+    pub register_clash_scheme: bool,
     pub launch_on_finish: bool,
     pub remove_user_data: bool,
     pub browse_pending: bool,
@@ -181,6 +184,8 @@ impl InstallerSession {
             install_dir_input: default_dir.to_string_lossy().into_owned(),
             create_desktop_shortcut: true,
             launch_at_signin: !opts.isolated && clashcraft_tray::is_autostart_enabled(),
+            install_tun_service: true,
+            register_clash_scheme: true,
             launch_on_finish: true,
             remove_user_data: false,
             browse_pending: false,
@@ -335,20 +340,17 @@ impl InstallerSession {
             phase_key: "Verifying package integrity...",
             progress: 0.08,
         };
-        let create_desktop = self.create_desktop_shortcut;
-        let launch_at_signin = self.launch_at_signin;
+        let flags = InstallFlags {
+            create_desktop: self.create_desktop_shortcut,
+            launch_at_signin: self.launch_at_signin,
+            install_tun_service: self.install_tun_service,
+            register_clash_scheme: self.register_clash_scheme,
+        };
         let tx = self.tx.clone();
         let ctx_cl = ctx.clone();
         thread::spawn(move || {
-            let res = run_direct_install_job(
-                &source,
-                &target_dir,
-                create_desktop,
-                launch_at_signin,
-                &tx,
-                &ctx_cl,
-            )
-            .map(|()| false);
+            let res = run_direct_install_job(&source, &target_dir, flags, &tx, &ctx_cl)
+                .map(|()| false);
             let _ = tx.send(WorkerMsg::Finished {
                 is_uninstall: false,
                 result: res,
@@ -500,11 +502,18 @@ fn gracefully_stop_running_instances(target_dir: &Path) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct InstallFlags {
+    create_desktop: bool,
+    launch_at_signin: bool,
+    install_tun_service: bool,
+    register_clash_scheme: bool,
+}
+
 fn run_direct_install_job(
     source: &SetupPayloadSource,
     target_dir: &Path,
-    create_desktop: bool,
-    launch_at_signin: bool,
+    flags: InstallFlags,
     tx: &Sender<WorkerMsg>,
     ctx: &Context,
 ) -> Result<(), String> {
@@ -532,9 +541,15 @@ fn run_direct_install_job(
         "Creating shortcuts and system registration...",
         0.80,
     );
-    create_install_shortcuts(&installed_exe, target_dir, create_desktop);
+    create_install_shortcuts(&installed_exe, target_dir, flags.create_desktop);
     register_windows_uninstall(&installed_exe, &uninst_exe, target_dir, installed_size);
-    let _ = clashcraft_tray::set_autostart_enabled(&installed_exe, launch_at_signin, false);
+    let _ = clashcraft_tray::set_autostart_enabled(&installed_exe, flags.launch_at_signin, false);
+    if flags.register_clash_scheme {
+        let _ = clashcraft_tray::set_clash_scheme_registered(&installed_exe, true);
+    }
+    if flags.install_tun_service && native_is_elevated() {
+        let _ = clashcraft_tray::install_and_start_tun_service(&installed_exe);
+    }
 
     emit_phase(
         notify,
@@ -837,10 +852,15 @@ pub fn run_installer_app(opts: InstallerLaunchOptions) -> eframe::Result {
     } else {
         "ClashCraft Setup"
     };
+    let win_size = if opts.uninstall_mode {
+        UNINSTALL_WINDOW_SIZE
+    } else {
+        SETUP_WINDOW_SIZE
+    };
     let mut viewport = ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size(SETUP_WINDOW_SIZE)
-        .with_min_inner_size([680.0, 440.0])
+        .with_inner_size(win_size)
+        .with_min_inner_size(win_size)
         .with_resizable(false)
         .with_decorations(false);
     if let Some(icon) = decode_embedded_app_icon() {

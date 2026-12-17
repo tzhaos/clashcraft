@@ -52,6 +52,9 @@ pub struct TrayVisualState {
     pub proxy_mode: u8,
     pub is_zh: bool,
     pub tooltip: String,
+    pub primary_group: String,
+    pub active_node: String,
+    pub quick_nodes: Vec<String>,
 }
 
 impl TrayVisualState {
@@ -75,17 +78,21 @@ impl Default for TrayVisualState {
             proxy_mode: 0,
             is_zh: true,
             tooltip: "ClashCraft".to_owned(),
+            primary_group: String::new(),
+            active_node: String::new(),
+            quick_nodes: Vec::new(),
         }
     }
 }
 
 /// User actions emitted from the ClashCraft system tray icon or popup menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     ShowMainWindow,
     ToggleSystemProxy,
     ToggleTun,
     SetProxyMode(u8),
+    SelectNode(String, String),
     QuitApp,
 }
 
@@ -359,7 +366,9 @@ mod win32 {
     const RES_ICON_TRAY_DUAL: usize = 5;
 
     const MF_STRING: u32 = 0x0000_0000;
+    const MF_GRAYED: u32 = 0x0000_0001;
     const MF_CHECKED: u32 = 0x0000_0008;
+    const MF_POPUP: u32 = 0x0000_0010;
     const MF_SEPARATOR: u32 = 0x0000_0800;
     const MF_BYCOMMAND: u32 = 0x0000_0000;
     const TPM_RIGHTBUTTON: u32 = 0x0002;
@@ -381,6 +390,8 @@ mod win32 {
     const CMD_MODE_RULE: usize = 1010;
     const CMD_MODE_GLOBAL: usize = 1011;
     const CMD_MODE_DIRECT: usize = 1012;
+    const CMD_NODE_BASE: usize = 2000;
+    const CMD_NODE_MAX: usize = 2032;
     const CMD_QUIT: usize = 1099;
 
     const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -946,27 +957,34 @@ mod win32 {
         }
         let _guard = PopupMenuGuard(hmenu);
 
-        let (lbl_open, lbl_sys, lbl_tun, lbl_rule, lbl_glob, lbl_dir, lbl_quit) = if snap.is_zh {
-            (
-                "打开 ClashCraft",
-                "系统代理",
-                "TUN 虚拟网卡",
-                "规则模式 (Rule)",
-                "全局模式 (Global)",
-                "直连模式 (Direct)",
-                "退出 ClashCraft",
-            )
-        } else {
-            (
-                "Open ClashCraft",
-                "System Proxy",
-                "TUN Mode",
-                "Rule Mode",
-                "Global Mode",
-                "Direct Mode",
-                "Quit ClashCraft",
-            )
-        };
+        let (lbl_open, lbl_sys, lbl_tun, lbl_mode, lbl_rule, lbl_glob, lbl_dir, lbl_nodes, lbl_none, lbl_quit) =
+            if snap.is_zh {
+                (
+                    "打开主窗口",
+                    "系统代理",
+                    "TUN 模式",
+                    "路由模式",
+                    "规则",
+                    "全局",
+                    "直连",
+                    "节点",
+                    "无可用节点",
+                    "退出",
+                )
+            } else {
+                (
+                    "Open Window",
+                    "System Proxy",
+                    "TUN Mode",
+                    "Routing Mode",
+                    "Rule",
+                    "Global",
+                    "Direct",
+                    "Nodes",
+                    "No Nodes",
+                    "Quit",
+                )
+            };
 
         unsafe {
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_SHOW, to_wide(lbl_open).as_ptr());
@@ -984,21 +1002,54 @@ mod win32 {
             let _ = AppendMenuW(hmenu, tun_flags, CMD_TOGGLE_TUN, to_wide(lbl_tun).as_ptr());
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
 
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MODE_RULE, to_wide(lbl_rule).as_ptr());
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MODE_GLOBAL, to_wide(lbl_glob).as_ptr());
-            let _ = AppendMenuW(hmenu, MF_STRING, CMD_MODE_DIRECT, to_wide(lbl_dir).as_ptr());
-            let active_mode_cmd = match snap.proxy_mode {
-                1 => CMD_MODE_GLOBAL as u32,
-                2 => CMD_MODE_DIRECT as u32,
-                _ => CMD_MODE_RULE as u32,
-            };
-            let _ = CheckMenuRadioItem(
-                hmenu,
-                CMD_MODE_RULE as u32,
-                CMD_MODE_DIRECT as u32,
-                active_mode_cmd,
-                MF_BYCOMMAND,
-            );
+            // Routing Mode submenu (owned by hmenu once attached via MF_POPUP)
+            let hmode = CreatePopupMenu();
+            if hmode != 0 {
+                let _ = AppendMenuW(hmode, MF_STRING, CMD_MODE_RULE, to_wide(lbl_rule).as_ptr());
+                let _ = AppendMenuW(hmode, MF_STRING, CMD_MODE_GLOBAL, to_wide(lbl_glob).as_ptr());
+                let _ = AppendMenuW(hmode, MF_STRING, CMD_MODE_DIRECT, to_wide(lbl_dir).as_ptr());
+                let active_mode_cmd = match snap.proxy_mode {
+                    1 => CMD_MODE_GLOBAL as u32,
+                    2 => CMD_MODE_DIRECT as u32,
+                    _ => CMD_MODE_RULE as u32,
+                };
+                let _ = CheckMenuRadioItem(
+                    hmode,
+                    CMD_MODE_RULE as u32,
+                    CMD_MODE_DIRECT as u32,
+                    active_mode_cmd,
+                    MF_BYCOMMAND,
+                );
+                let _ = AppendMenuW(hmenu, MF_POPUP, hmode as usize, to_wide(lbl_mode).as_ptr());
+            }
+
+            // Nodes submenu (up to 16 quick nodes from active primary group)
+            let hnodes = CreatePopupMenu();
+            if hnodes != 0 {
+                if snap.quick_nodes.is_empty() {
+                    let _ = AppendMenuW(hnodes, MF_STRING | MF_GRAYED, 0, to_wide(lbl_none).as_ptr());
+                } else {
+                    let count = snap.quick_nodes.len().min(CMD_NODE_MAX - CMD_NODE_BASE);
+                    let mut active_cmd = None;
+                    for (idx, name) in snap.quick_nodes.iter().take(count).enumerate() {
+                        let cmd_id = CMD_NODE_BASE + idx;
+                        let _ = AppendMenuW(hnodes, MF_STRING, cmd_id, to_wide(name).as_ptr());
+                        if name == &snap.active_node {
+                            active_cmd = Some(cmd_id as u32);
+                        }
+                    }
+                    if let Some(ac) = active_cmd {
+                        let _ = CheckMenuRadioItem(
+                            hnodes,
+                            CMD_NODE_BASE as u32,
+                            (CMD_NODE_BASE + count - 1) as u32,
+                            ac,
+                            MF_BYCOMMAND,
+                        );
+                    }
+                }
+                let _ = AppendMenuW(hmenu, MF_POPUP, hnodes as usize, to_wide(lbl_nodes).as_ptr());
+            }
 
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
             let _ = AppendMenuW(hmenu, MF_STRING, CMD_QUIT, to_wide(lbl_quit).as_ptr());
@@ -1063,6 +1114,15 @@ mod win32 {
                         CMD_MODE_GLOBAL => ctx.emit(TrayAction::SetProxyMode(1)),
                         CMD_MODE_DIRECT => ctx.emit(TrayAction::SetProxyMode(2)),
                         CMD_QUIT => ctx.emit(TrayAction::QuitApp),
+                        n if (CMD_NODE_BASE..CMD_NODE_MAX).contains(&n) => {
+                            let idx = n - CMD_NODE_BASE;
+                            let snap = ctx.shared.lock().clone();
+                            if !snap.primary_group.is_empty()
+                                && let Some(node) = snap.quick_nodes.get(idx)
+                            {
+                                ctx.emit(TrayAction::SelectNode(snap.primary_group, node.clone()));
+                            }
+                        }
                         _ => {}
                     }
                 }

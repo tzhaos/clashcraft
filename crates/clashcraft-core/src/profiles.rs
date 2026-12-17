@@ -437,6 +437,33 @@ impl ProfileStore {
         self.write_index(&entries)
     }
 
+    /// Updates a stored profile's name, optional remote URL, and auto-update interval.
+    pub fn update_profile_meta(
+        &self,
+        id: &str,
+        new_name: &str,
+        new_url: Option<String>,
+        interval_hours: u32,
+    ) -> Result<Vec<ProfileEntry>, String> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err("Profile name cannot be empty".to_owned());
+        }
+        let mut entries = self.list()?;
+        let item = entries
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| format!("Profile not found: {id}"))?;
+        item.name = trimmed.to_owned();
+        if let Some(u) = new_url {
+            let ut = u.trim().to_owned();
+            item.url = (!ut.is_empty()).then_some(ut);
+        }
+        item.update_interval_hours = interval_hours;
+        self.write_index(&entries)?;
+        Ok(entries)
+    }
+
     /// Deletes a stored profile and its YAML file.
     pub fn delete_profile(&self, id: &str) -> Result<bool, String> {
         let mut entries = self.list()?;

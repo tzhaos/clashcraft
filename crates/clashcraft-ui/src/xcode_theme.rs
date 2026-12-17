@@ -1,72 +1,77 @@
-//! Classic Apple SwiftUI / Xcode 15–16 (macOS Sonoma / Sequoia) color system.
-//!
-//! Explicitly avoids macOS 26 "Liquid Glass" effects (zero glossy refraction bubbles or floating
-//! translucent pills) in favor of crisp hairlines, calm matte Xcode Navigator & Inspector surfaces,
-//! inset grouped `Form(.grouped)` cards, and Apple HIG semantic system colors.
+//! Minimalist Apple macOS (`macOS Light` / `macOS Dark`) color tokens matching
+//! `ClashCraft_UI_Redesign.figcraft`.
 
 use egui::Color32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct XcodeTheme {
     pub is_dark: bool,
-    /// Left `NavigationSplitView` sidebar background (`#F2F3F6` Light / `#1E1F23` Dark).
+    /// `surface/sidebar`: `#EEEEF2` Light / `#1E1F23` Dark.
     pub sidebar_bg: Color32,
-    /// Main detail canvas background (`windowBackgroundColor`: `#F5F5F7` Light / `#18191C` Dark).
+    /// `surface/canvas`: `#FFFFFF` Light / `#18191C` Dark.
     pub window_bg: Color32,
-    /// Unified Xcode top toolbar background (`#FAFAFC` Light / `#222327` Dark).
+    /// `surface/toolbar`: `#F6F6F9` Light / `#232429` Dark.
     pub toolbar_bg: Color32,
-    /// Xcode iconic center LCD Activity Viewer capsule background.
-    pub lcd_bg: Color32,
-    /// Xcode center LCD Activity Viewer `1px` border.
-    pub lcd_border: Color32,
-    /// Inset grouped card / table surface (`controlBackgroundColor`: `#FFFFFF` Light / `#232429` Dark).
+    /// `surface/well`: `#F6F7FA` Light / `#151619` Dark.
+    pub well_bg: Color32,
+    /// `surface/card`: `#FFFFFF` Light / `#202126` Dark.
     pub card_bg: Color32,
-    /// Alternate subtle row stripe for Xcode tables.
+    /// `surface/table-alt`: `#FAFAFC` Light / `#1C1D22` Dark.
     pub table_alt_row: Color32,
-    /// Elevated popover / modal sheet background.
+    /// `surface/popover`: `#FFFFFF` (99%) Light / `#292A30` (99%) Dark.
     pub popover_bg: Color32,
-    /// Subtle hover wash on rows and borderless buttons.
+    /// `fill/subtle`: `rgba(0,0,0,0.048)` Light / `rgba(255,255,255,0.068)` Dark.
+    pub subtle_bg: Color32,
+    /// `fill/hover`: `rgba(0,0,0,0.078)` Light / `rgba(255,255,255,0.105)` Dark.
     pub hover_bg: Color32,
-    /// Recessed track background for SwiftUI `Picker(.segmented)`.
+    /// `fill/seg-track`: `#E6E7EC` Light / `#15161A` Dark.
     pub segmented_track: Color32,
-    /// Active thumb card inside SwiftUI `Picker(.segmented)`.
+    /// `fill/seg-thumb`: `#FFFFFF` Light / `#363840` Dark.
     pub segmented_thumb: Color32,
-    /// `.bordered` standard macOS push button surface.
+    /// `fill/switch-off`: `#DCDDE3` Light / `#393B43` Dark.
+    pub switch_off: Color32,
+    /// Standard bordered button fill.
     pub button_bg: Color32,
-    /// `.bordered` standard macOS push button border.
+    /// `border/control`: `#D2D4DC` Light / `#3C3E47` Dark.
     pub button_border: Color32,
-    /// TextField `.roundedBorder` fill.
+    /// TextField fill.
     pub input_bg: Color32,
-    /// TextField `.roundedBorder` resting `1px` border.
+    /// TextField resting `1px` border (`border/control`).
     pub input_border: Color32,
-    /// `1px` structural hairline divider (`separatorColor`).
+    /// `border/hairline`: `rgba(0,0,0,0.088)` Light / `rgba(255,255,255,0.085)` Dark.
     pub hairline: Color32,
-    /// `1px` grouped card border.
+    /// `border/card`: `#E3E4EA` Light / `#2D2F37` Dark.
     pub card_border: Color32,
-    /// Primary text (`labelColor`).
+    /// `border/popover`: `#D6D8E0` Light / `#3E404A` Dark.
+    pub popover_border: Color32,
+    /// `text/primary`: `#1D1D1F` Light / `#F2F2F7` Dark.
     pub label: Color32,
-    /// Secondary metadata text (`secondaryLabelColor`).
+    /// `text/secondary`: `#5E5E66` Light / `#9E9EA8` Dark.
     pub secondary_label: Color32,
-    /// Muted / placeholder text (`tertiaryLabelColor`).
+    /// `text/tertiary`: `#8E8E96` Light / `#696973` Dark.
     pub tertiary_label: Color32,
-    /// Apple System Blue (`#007AFF` Light / `#0A84FF` Dark).
+    /// `accent/blue`: `#007AFF` Light / `#0A84FF` Dark.
     pub accent: Color32,
     pub accent_hover: Color32,
-    /// Soft `12%` accent tint wash.
+    /// `accent/soft`: `rgba(0,122,255,0.10)` Light / `rgba(10,132,255,0.17)` Dark.
     pub accent_soft: Color32,
-    /// Apple `2.5px` focus ring halo (`rgba(0, 122, 255, 0.34)`).
+    /// Focus ring halo around active inputs.
     pub focus_ring: Color32,
-    /// Apple System Green (`#34C759` / `#30D158`).
+    /// `status/ok`: `#28CD41` Light / `#30D158` Dark.
     pub green: Color32,
-    /// Apple System Orange (`#FF9500` / `#FF9F0A`).
+    /// `status/ok-text`: `#187938` Light / `#30D158` Dark.
+    pub ok_text: Color32,
+    /// `status/warn`: `#F08A00` Light / `#FF9F0A` Dark.
     pub orange: Color32,
-    /// Apple System Red (`#FF3B30` / `#FF453A`).
+    /// `status/warn-text`: `#B25900` Light / `#FF9F0A` Dark.
+    pub warn_text: Color32,
+    /// `status/danger`: `#E0281E` Light / `#FF453A` Dark.
     pub red: Color32,
-    /// Apple System Indigo (`#5856D6` / `#5E5CE6`).
+    /// `status/danger-text`: `#C81E17` Light / `#FF5449` Dark.
+    pub danger_text: Color32,
+    /// `accent/indigo`: `#5856D6` Light / `#6E6CE8` Dark.
     pub indigo: Color32,
-    /// Apple System Teal (`#30B0C7` / `#40C8E0`).
-    pub teal: Color32,
-    /// Apple System Purple (`#AF52DE` / `#BF5AF2`).
+    /// `status/purple`: `#8E38C2` Light / `#BF5AF2` Dark.
     pub purple: Color32,
 }
 
@@ -84,36 +89,40 @@ impl XcodeTheme {
     pub const fn light() -> Self {
         Self {
             is_dark: false,
-            sidebar_bg: Color32::from_rgb(0xF1, 0xF2, 0xF6),
-            window_bg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
-            toolbar_bg: Color32::from_rgb(0xFA, 0xFA, 0xFC),
-            lcd_bg: Color32::from_rgb(0xEC, 0xEE, 0xF3),
-            lcd_border: Color32::from_rgb(0xD8, 0xDC, 0xE3),
+            sidebar_bg: Color32::from_rgb(0xEE, 0xEE, 0xF2),
+            window_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            toolbar_bg: Color32::from_rgb(0xF6, 0xF6, 0xF9),
+            well_bg: Color32::from_rgb(0xF6, 0xF7, 0xFA),
             card_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            table_alt_row: Color32::from_rgb(0xF9, 0xF9, 0xFB),
-            popover_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            hover_bg: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x0B),
-            segmented_track: Color32::from_rgb(0xE4, 0xE5, 0xEA),
+            table_alt_row: Color32::from_rgb(0xFA, 0xFA, 0xFC),
+            popover_bg: Color32::from_rgba_premultiplied(0xFC, 0xFC, 0xFC, 0xFC),
+            subtle_bg: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x0C),
+            hover_bg: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x14),
+            segmented_track: Color32::from_rgb(0xE6, 0xE7, 0xEC),
             segmented_thumb: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            switch_off: Color32::from_rgb(0xDC, 0xDD, 0xE3),
             button_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            button_border: Color32::from_rgb(0xD1, 0xD1, 0xD7),
+            button_border: Color32::from_rgb(0xD2, 0xD4, 0xDC),
             input_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            input_border: Color32::from_rgb(0xCE, 0xCE, 0xD4),
-            hairline: Color32::from_rgb(0xDF, 0xDF, 0xE4),
-            card_border: Color32::from_rgb(0xE1, 0xE1, 0xE6),
+            input_border: Color32::from_rgb(0xD2, 0xD4, 0xDC),
+            hairline: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x16),
+            card_border: Color32::from_rgb(0xE3, 0xE4, 0xEA),
+            popover_border: Color32::from_rgb(0xD6, 0xD8, 0xE0),
             label: Color32::from_rgb(0x1D, 0x1D, 0x1F),
-            secondary_label: Color32::from_rgb(0x6E, 0x6E, 0x73),
-            tertiary_label: Color32::from_rgb(0xA1, 0xA1, 0xA6),
+            secondary_label: Color32::from_rgb(0x5E, 0x5E, 0x66),
+            tertiary_label: Color32::from_rgb(0x8E, 0x8E, 0x96),
             accent: Color32::from_rgb(0x00, 0x7A, 0xFF),
             accent_hover: Color32::from_rgb(0x00, 0x69, 0xDB),
-            accent_soft: Color32::from_rgba_premultiplied(0x00, 0x12, 0x26, 0x1E),
+            accent_soft: Color32::from_rgba_premultiplied(0x00, 0x0C, 0x1A, 0x1A),
             focus_ring: Color32::from_rgba_premultiplied(0x00, 0x2B, 0x59, 0x59),
-            green: Color32::from_rgb(0x28, 0xB8, 0x4C),
+            green: Color32::from_rgb(0x28, 0xCD, 0x41),
+            ok_text: Color32::from_rgb(0x18, 0x79, 0x38),
             orange: Color32::from_rgb(0xF0, 0x8A, 0x00),
-            red: Color32::from_rgb(0xFF, 0x3B, 0x30),
+            warn_text: Color32::from_rgb(0xB2, 0x59, 0x00),
+            red: Color32::from_rgb(0xE0, 0x28, 0x1E),
+            danger_text: Color32::from_rgb(0xC8, 0x1E, 0x17),
             indigo: Color32::from_rgb(0x58, 0x56, 0xD6),
-            teal: Color32::from_rgb(0x00, 0x99, 0xB8),
-            purple: Color32::from_rgb(0xAF, 0x52, 0xDE),
+            purple: Color32::from_rgb(0x8E, 0x38, 0xC2),
         }
     }
 
@@ -122,53 +131,53 @@ impl XcodeTheme {
         Self {
             is_dark: true,
             sidebar_bg: Color32::from_rgb(0x1E, 0x1F, 0x23),
-            window_bg: Color32::from_rgb(0x17, 0x18, 0x1B),
-            toolbar_bg: Color32::from_rgb(0x22, 0x23, 0x27),
-            lcd_bg: Color32::from_rgb(0x17, 0x18, 0x1B),
-            lcd_border: Color32::from_rgb(0x32, 0x34, 0x3B),
-            card_bg: Color32::from_rgb(0x23, 0x24, 0x29),
-            table_alt_row: Color32::from_rgb(0x20, 0x21, 0x26),
-            popover_bg: Color32::from_rgb(0x2A, 0x2B, 0x31),
-            hover_bg: Color32::from_rgba_premultiplied(0x14, 0x14, 0x16, 0x14),
-            segmented_track: Color32::from_rgb(0x16, 0x17, 0x1A),
-            segmented_thumb: Color32::from_rgb(0x37, 0x39, 0x41),
-            button_bg: Color32::from_rgb(0x30, 0x32, 0x39),
-            button_border: Color32::from_rgb(0x43, 0x45, 0x4E),
-            input_bg: Color32::from_rgb(0x1A, 0x1B, 0x1F),
-            input_border: Color32::from_rgb(0x3A, 0x3C, 0x44),
-            hairline: Color32::from_rgb(0x2E, 0x30, 0x36),
-            card_border: Color32::from_rgb(0x31, 0x33, 0x3A),
-            label: Color32::from_rgb(0xF5, 0xF5, 0xF7),
-            secondary_label: Color32::from_rgb(0x98, 0x98, 0xA0),
-            tertiary_label: Color32::from_rgb(0x63, 0x63, 0x6A),
+            window_bg: Color32::from_rgb(0x18, 0x19, 0x1C),
+            toolbar_bg: Color32::from_rgb(0x23, 0x24, 0x29),
+            well_bg: Color32::from_rgb(0x15, 0x16, 0x19),
+            card_bg: Color32::from_rgb(0x20, 0x21, 0x26),
+            table_alt_row: Color32::from_rgb(0x1C, 0x1D, 0x22),
+            popover_bg: Color32::from_rgba_premultiplied(0x29, 0x2A, 0x30, 0xFC),
+            subtle_bg: Color32::from_rgba_premultiplied(0x11, 0x11, 0x11, 0x11),
+            hover_bg: Color32::from_rgba_premultiplied(0x1B, 0x1B, 0x1B, 0x1B),
+            segmented_track: Color32::from_rgb(0x15, 0x16, 0x1A),
+            segmented_thumb: Color32::from_rgb(0x36, 0x38, 0x40),
+            switch_off: Color32::from_rgb(0x39, 0x3B, 0x43),
+            button_bg: Color32::from_rgb(0x28, 0x29, 0x30),
+            button_border: Color32::from_rgb(0x3C, 0x3E, 0x47),
+            input_bg: Color32::from_rgb(0x1A, 0x1B, 0x20),
+            input_border: Color32::from_rgb(0x3C, 0x3E, 0x47),
+            hairline: Color32::from_rgba_premultiplied(0x16, 0x16, 0x16, 0x16),
+            card_border: Color32::from_rgb(0x2D, 0x2F, 0x37),
+            popover_border: Color32::from_rgb(0x3E, 0x40, 0x4A),
+            label: Color32::from_rgb(0xF2, 0xF2, 0xF7),
+            secondary_label: Color32::from_rgb(0x9E, 0x9E, 0xA8),
+            tertiary_label: Color32::from_rgb(0x69, 0x69, 0x73),
             accent: Color32::from_rgb(0x0A, 0x84, 0xFF),
             accent_hover: Color32::from_rgb(0x2E, 0x96, 0xFF),
-            accent_soft: Color32::from_rgba_premultiplied(0x02, 0x19, 0x33, 0x33),
+            accent_soft: Color32::from_rgba_premultiplied(0x02, 0x16, 0x2B, 0x2B),
             focus_ring: Color32::from_rgba_premultiplied(0x04, 0x32, 0x60, 0x60),
             green: Color32::from_rgb(0x30, 0xD1, 0x58),
+            ok_text: Color32::from_rgb(0x30, 0xD1, 0x58),
             orange: Color32::from_rgb(0xFF, 0x9F, 0x0A),
+            warn_text: Color32::from_rgb(0xFF, 0x9F, 0x0A),
             red: Color32::from_rgb(0xFF, 0x45, 0x3A),
-            indigo: Color32::from_rgb(0x5E, 0x5C, 0xE6),
-            teal: Color32::from_rgb(0x40, 0xC8, 0xE0),
+            danger_text: Color32::from_rgb(0xFF, 0x54, 0x49),
+            indigo: Color32::from_rgb(0x6E, 0x6C, 0xE8),
             purple: Color32::from_rgb(0xBF, 0x5A, 0xF2),
         }
     }
 
-    /// Returns `(text_color, subtle_pill_bg)` for a proxy node latency in milliseconds.
+    /// Returns the semantic text color for a proxy node latency in milliseconds.
     #[must_use]
-    pub fn latency_colors(&self, delay_ms: Option<u32>, failed: bool) -> (Color32, Color32) {
+    pub const fn latency_text_color(&self, delay_ms: Option<u32>, failed: bool) -> Color32 {
         if failed {
-            return (self.red, alpha_tint(self.red, if self.is_dark { 38 } else { 24 }));
+            return self.tertiary_label;
         }
         match delay_ms {
-            Some(ms) if ms < 150 => {
-                (self.green, alpha_tint(self.green, if self.is_dark { 36 } else { 24 }))
-            }
-            Some(ms) if ms < 400 => {
-                (self.orange, alpha_tint(self.orange, if self.is_dark { 38 } else { 24 }))
-            }
-            Some(_) => (self.red, alpha_tint(self.red, if self.is_dark { 38 } else { 24 })),
-            None => (self.tertiary_label, self.hover_bg),
+            Some(ms) if ms < 100 => self.ok_text,
+            Some(ms) if ms < 350 => self.warn_text,
+            Some(_) => self.danger_text,
+            None => self.tertiary_label,
         }
     }
 }

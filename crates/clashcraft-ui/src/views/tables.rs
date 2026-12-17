@@ -1,735 +1,667 @@
-//! Xcode Instruments tables (`Connections`, `Rules`) & Xcode Debug Console (`Logs`).
+//! Minimalist `Connections` (`04A/B`), `Rules` (`05A/B`), and `Logs` (`06A/B`) views.
 
-use clashcraft_core::{ActiveConnection, CoreState, LogEntry, LogLevel, RuleItem};
+use clashcraft_core::LogLevel;
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, ScrollArea,
-    Sense, Stroke, Ui, Vec2,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, ScrollArea, Sense,
+    Stroke, Ui, UiBuilder, Vec2,
 };
 
-use crate::fonts::{mono_font, paint_centered_galley, paint_galley_in_rect, ui_font};
-use crate::i18n::{format_bytes, tr, tr_fmt};
+use crate::fonts::{mono_font, paint_centered_galley, ui_font};
+use crate::i18n::{format_bytes, tr};
 use crate::icons::{SfIcon, paint_sf_icon};
-use crate::session::{ClashPanelHost, InspectorSubTab};
-use crate::swift_kit::{
-    SwiftButtonStyle, paint_swift_empty_state, swift_button, swift_segmented,
-};
-use crate::xcode_theme::{XcodeTheme, alpha_tint};
+use crate::session::{ActiveContextMenu, ClashPanelHost, RulesSubTab};
+use crate::swift_kit::{SwiftButtonStyle, swift_button, swift_grouped_card, swift_toggle};
+use crate::views::swift_detail_scroll;
+use crate::xcode_theme::XcodeTheme;
 
-/// Unified `Inspector` view combining `Connections`, `Rules`, and `Logs` behind one SwiftUI segmented header.
-pub fn show_inspector_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    let outer = ui.max_rect().shrink2(Vec2::new(20.0, 14.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(outer), |ui| {
-        // Unified Inspector tab switcher (`Connections | Rules | Logs`)
-        ui.horizontal(|ui| {
-            let tabs = [tr("Connections"), tr("Rules"), tr("Logs")];
-            let cur_idx = match host.inspector_tab {
-                InspectorSubTab::Connections => 0,
-                InspectorSubTab::Rules => 1,
-                InspectorSubTab::Logs => 2,
-            };
-            if let Some(next_idx) =
-                swift_segmented(ui, "inspector_subtab_seg", &tabs, cur_idx, 78.0, theme)
-            {
-                let next_tab = InspectorSubTab::ALL
-                    .get(next_idx)
-                    .copied()
-                    .unwrap_or(InspectorSubTab::Connections);
-                if next_tab != host.inspector_tab {
-                    host.inspector_tab = next_tab;
-                    if next_tab == InspectorSubTab::Rules
-                        && host.is_core_running()
-                        && host.rules.is_empty()
-                    {
-                        host.refresh_rules();
-                    }
-                }
-            }
+const HDR_H: f32 = 32.0;
+const ROW_H: f32 = 36.0;
+const DETAIL_BAR_H: f32 = 38.0;
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                match host.inspector_tab {
-                    InspectorSubTab::Connections => {
-                        let has_any = !host.connections.connections.is_empty();
-                        if swift_button(
-                            ui,
-                            tr("Close All"),
-                            SwiftButtonStyle::Bordered,
-                            Some(SfIcon::Xmark),
-                            96.0,
-                            has_any,
-                            theme,
-                        ) {
-                            host.close_all_connections();
-                        }
-                        let summary = format!(
-                            "{}: {}  ·  ↑ {}  ·  ↓ {}",
-                            tr("Active Sockets"),
-                            host.connections.connections.len(),
-                            format_bytes(host.connections.upload_total),
-                            format_bytes(host.connections.download_total),
-                        );
-                        ui.label(
-                            egui::RichText::new(summary)
-                                .font(mono_font(11.5))
-                                .color(theme.secondary_label),
-                        );
-                    }
-                    InspectorSubTab::Rules => {
-                        let total_s = tr_fmt(
-                            "Total {0} routing rules",
-                            &[("0", &host.rules.len().to_string())],
-                        );
-                        ui.label(
-                            egui::RichText::new(total_s)
-                                .font(ui_font(12.0))
-                                .color(theme.secondary_label),
-                        );
-                    }
-                    InspectorSubTab::Logs => {
-                        if swift_button(
-                            ui,
-                            tr("Clear"),
-                            SwiftButtonStyle::Bordered,
-                            Some(SfIcon::Trash),
-                            72.0,
-                            !host.logs.is_empty(),
-                            theme,
-                        ) {
-                            host.logs.clear();
-                        }
-                        if swift_button(
-                            ui,
-                            tr("Copy Logs"),
-                            SwiftButtonStyle::Bordered,
-                            Some(SfIcon::Copy),
-                            90.0,
-                            !host.logs.is_empty(),
-                            theme,
-                        ) {
-                            let mut buf = String::new();
-                            for item in &host.logs {
-                                buf.push_str(&format!(
-                                    "[{}] {}\n",
-                                    item.level.as_label(),
-                                    item.payload
-                                ));
-                            }
-                            ui.ctx().copy_text(buf);
-                            host.push_info(tr("Copied console logs to clipboard"));
-                        }
-                        let pause_lbl = if host.log_paused {
-                            tr("Resume")
-                        } else {
-                            tr("Pause")
-                        };
-                        let pause_ic = if host.log_paused {
-                            SfIcon::PlayFill
-                        } else {
-                            SfIcon::StopFill
-                        };
-                        if swift_button(
-                            ui,
-                            pause_lbl,
-                            SwiftButtonStyle::Bordered,
-                            Some(pause_ic),
-                            80.0,
-                            true,
-                            theme,
-                        ) {
-                            host.log_paused = !host.log_paused;
-                        }
-                    }
-                }
-            });
-        });
+// ─────────────────────────────────────────────────────────────────────────────
+// 04 · Connections
+// ─────────────────────────────────────────────────────────────────────────────
 
-        ui.add_space(10.0);
-
-        match host.inspector_tab {
-            InspectorSubTab::Connections => show_connections_table_body(ui, host, theme),
-            InspectorSubTab::Rules => show_rules_table_body(ui, host, theme),
-            InspectorSubTab::Logs => show_logs_console_body(ui, host, theme),
-        }
-    });
-}
-
-fn show_connections_table_body(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    let query = host.connection_search_query.trim().to_ascii_lowercase();
-    let filtered: Vec<ActiveConnection> = host
+pub fn show_connections_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
+    let full = ui.max_rect();
+    let q = host.connection_search_query.trim().to_ascii_lowercase();
+    let rows: Vec<_> = host
         .connections
         .connections
         .iter()
         .filter(|c| {
-            query.is_empty()
-                || c.host.to_ascii_lowercase().contains(&query)
-                || c.destination_ip.to_ascii_lowercase().contains(&query)
-                || c.rule.to_ascii_lowercase().contains(&query)
-                || c.chains
-                    .iter()
-                    .any(|ch| ch.to_ascii_lowercase().contains(&query))
+            if q.is_empty() {
+                return true;
+            }
+            c.process.to_ascii_lowercase().contains(&q)
+                || c.host.to_ascii_lowercase().contains(&q)
+                || c.destination_ip.to_ascii_lowercase().contains(&q)
+                || c.rule.to_ascii_lowercase().contains(&q)
+                || c.rule_payload.to_ascii_lowercase().contains(&q)
+                || c.chains.iter().any(|ch| ch.to_ascii_lowercase().contains(&q))
         })
         .cloned()
         .collect();
 
-    let table_h = ui.available_height().max(120.0);
-    let table_w = ui.available_width().max(260.0);
-    let mut to_close: Option<String> = None;
-    let mut quick_rule: Option<(String, String, String)> = None;
-    let proxy_target = host
-        .primary_group()
-        .map_or_else(|| "PROXY".to_owned(), |g| g.name.clone());
+    let selected_conn = host
+        .selected_connection_id
+        .as_deref()
+        .and_then(|id| rows.iter().find(|c| c.id == id))
+        .cloned();
+    if host.selected_connection_id.is_some() && selected_conn.is_none() {
+        host.selected_connection_id = None;
+    }
 
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::ZERO)
-        .show(ui, |ui| {
-            ui.set_width(table_w);
-            ui.set_height(table_h);
-            ui.spacing_mut().item_spacing.y = 0.0;
+    let bar_h = if selected_conn.is_some() {
+        DETAIL_BAR_H
+    } else {
+        0.0
+    };
+    let table_bottom = (full.max.y - bar_h).max(full.min.y + HDR_H);
 
-            let c_act = 118.0;
-            let c_traf = 136.0;
-            let c_net = 82.0;
-            let rem = (table_w - 14.0 - c_act - c_traf - c_net).max(160.0);
-            let c_host = (rem * 0.43).round();
-            let c_rule = (rem * 0.28).round();
-            let c_chain = (rem - c_host - c_rule).max(60.0);
+    // 5-column proportional widths
+    let w = full.width().max(400.0);
+    let pad_l = 20.0;
+    let pad_r = 20.0;
+    let usable = w - pad_l - pad_r;
+    let c_proc = (usable * 0.16).clamp(84.0, 150.0);
+    let c_rule = (usable * 0.22).clamp(110.0, 210.0);
+    let c_node = (usable * 0.16).clamp(90.0, 160.0);
+    let c_traf = (usable * 0.11).clamp(72.0, 110.0);
+    let c_target = (usable - c_proc - c_rule - c_node - c_traf).max(120.0);
 
-            let (hr, _) = ui.allocate_exact_size(Vec2::new(table_w, 30.0), Sense::hover());
-            let cols = [
-                (tr("Host / Destination"), c_host),
-                (tr("Network & Type"), c_net),
-                (tr("Rule Match"), c_rule),
-                (tr("Proxy Chain"), c_chain),
-                (tr("Traffic"), c_traf),
-            ];
-            let mut hx = hr.min.x + 14.0;
-            for (lbl, cw) in cols {
-                paint_clipped_cell(
-                    ui,
-                    Rect::from_min_size(Pos2::new(hx, hr.min.y), Vec2::new(cw - 10.0, 30.0)),
-                    lbl,
-                    ui_font(11.0),
-                    theme.secondary_label,
-                );
-                hx += cw;
-            }
-            ui.painter().line_segment(
-                [
-                    Pos2::new(hr.min.x, hr.max.y - 0.5),
-                    Pos2::new(hr.max.x, hr.max.y - 0.5),
-                ],
-                Stroke::new(1.0, theme.hairline),
+    let x_proc = full.min.x + pad_l;
+    let x_target = x_proc + c_proc;
+    let x_rule = x_target + c_target;
+    let x_node = x_rule + c_rule;
+    let x_traf_end = full.max.x - pad_r;
+
+    // Header row
+    let hdr_r = Rect::from_min_size(full.min, Vec2::new(w, HDR_H));
+    ui.painter()
+        .rect_filled(hdr_r, CornerRadius::ZERO, theme.window_bg);
+    ui.painter().line_segment(
+        [
+            Pos2::new(hdr_r.min.x, hdr_r.max.y - 0.5),
+            Pos2::new(hdr_r.max.x, hdr_r.max.y - 0.5),
+        ],
+        Stroke::new(1.0, theme.hairline),
+    );
+    paint_col_text(ui, x_proc, c_proc - 8.0, hdr_r.center().y, tr("Process"), false, theme.tertiary_label);
+    paint_col_text(ui, x_target, c_target - 8.0, hdr_r.center().y, tr("Target"), false, theme.tertiary_label);
+    paint_col_text(ui, x_rule, c_rule - 8.0, hdr_r.center().y, tr("Rule"), false, theme.tertiary_label);
+    paint_col_text(ui, x_node, c_node - 8.0, hdr_r.center().y, tr("Node"), false, theme.tertiary_label);
+    paint_col_text_right(ui, x_traf_end, hdr_r.center().y, tr("Traffic"), false, theme.tertiary_label);
+
+    // Body rows
+    let body_r = Rect::from_min_max(Pos2::new(full.min.x, hdr_r.max.y), Pos2::new(full.max.x, table_bottom));
+    let mut new_sel: Option<String> = None;
+    let mut open_menu: Option<ActiveContextMenu> = None;
+
+    ui.scope_builder(UiBuilder::new().max_rect(body_r), |ui| {
+        if rows.is_empty() {
+            let g = ui.painter().layout_no_wrap(
+                tr("No active connections").to_owned(),
+                ui_font(13.0),
+                theme.tertiary_label,
             );
-
-            if filtered.is_empty() {
-                let (er, _) = ui.allocate_exact_size(
-                    Vec2::new(table_w, (table_h - 32.0).max(90.0)),
-                    Sense::hover(),
-                );
-                let _ = paint_swift_empty_state(
-                    ui,
-                    er,
-                    SfIcon::Connections,
-                    tr("No active connections"),
-                    "",
-                    None,
-                    theme,
-                );
-                return;
-            }
-
-            ScrollArea::vertical()
-                .id_salt("cc_conns_vscroll")
-                .auto_shrink([false, false])
-                .show_rows(ui, 34.0, filtered.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for idx in range {
-                        let Some(conn) = filtered.get(idx) else {
-                            continue;
-                        };
-                        let (rr, _) =
-                            ui.allocate_exact_size(Vec2::new(table_w, 34.0), Sense::hover());
-                        if idx % 2 == 1 {
-                            ui.painter()
-                                .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
-                        }
-
-                        let host_base = if conn.host.is_empty() {
-                            &conn.destination_ip
-                        } else {
-                            &conn.host
-                        };
-                        let dest = if conn.destination_port.is_empty() {
-                            host_base.clone()
-                        } else {
-                            format!("{host_base}:{}", conn.destination_port)
-                        };
-                        let net_s = format!(
-                            "{} · {}",
-                            conn.network.to_ascii_uppercase(),
-                            conn.conn_type
-                        );
-                        let rule_s = if conn.rule_payload.is_empty() {
-                            conn.rule.clone()
-                        } else {
-                            format!("{} ({})", conn.rule, conn.rule_payload)
-                        };
-                        let chain_s = if conn.chains.is_empty() {
-                            "DIRECT".to_owned()
-                        } else {
-                            conn.chains.iter().rev().cloned().collect::<Vec<_>>().join(" → ")
-                        };
-                        let traf_s = format!(
-                            "↑{} ↓{}",
-                            format_bytes(conn.upload),
-                            format_bytes(conn.download)
-                        );
-
-                        let mut rx = rr.min.x + 14.0;
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_host - 12.0, 34.0)),
-                            &dest,
-                            mono_font(11.5),
-                            theme.label,
-                        );
-                        rx += c_host;
-
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_net - 10.0, 34.0)),
-                            &net_s,
-                            ui_font(11.0),
-                            theme.secondary_label,
-                        );
-                        rx += c_net;
-
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_rule - 10.0, 34.0)),
-                            &rule_s,
-                            ui_font(11.5),
-                            theme.secondary_label,
-                        );
-                        rx += c_rule;
-
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_chain - 10.0, 34.0)),
-                            &chain_s,
-                            ui_font(11.5),
-                            theme.accent,
-                        );
-                        rx += c_chain;
-
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_traf - 10.0, 34.0)),
-                            &traf_s,
-                            mono_font(11.0),
-                            theme.secondary_label,
-                        );
-
-                        // Quick-rule micro actions (`Direct` / `Proxy`) + Close socket button
-                        if !conn.host.is_empty() {
-                            let dir_r = Rect::from_center_size(
-                                Pos2::new(rr.max.x - 92.0, rr.center().y),
-                                Vec2::new(34.0, 20.0),
-                            );
-                            if paint_micro_rule_btn(
-                                ui,
-                                ("cc_conn_dir", &conn.id),
-                                dir_r,
-                                tr("Direct Rule"),
-                                theme.green,
-                            ) {
-                                quick_rule = Some((
-                                    conn.host.clone(),
-                                    "DIRECT".to_owned(),
-                                    conn.id.clone(),
-                                ));
-                            }
-
-                            let prx_r = Rect::from_center_size(
-                                Pos2::new(rr.max.x - 54.0, rr.center().y),
-                                Vec2::new(34.0, 20.0),
-                            );
-                            if paint_micro_rule_btn(
-                                ui,
-                                ("cc_conn_prx", &conn.id),
-                                prx_r,
-                                tr("Proxy Rule"),
-                                theme.accent,
-                            ) {
-                                quick_rule = Some((
-                                    conn.host.clone(),
-                                    proxy_target.clone(),
-                                    conn.id.clone(),
-                                ));
-                            }
-                        }
-
-                        let close_r = Rect::from_center_size(
-                            Pos2::new(rr.max.x - 19.0, rr.center().y),
-                            Vec2::splat(22.0),
-                        );
-                        let cresp = ui
-                            .interact(
-                                close_r,
-                                ui.scope_id().with(("cc_close_conn", &conn.id)),
-                                Sense::click(),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(tr("Close"));
-                        if cresp.hovered() {
-                            ui.painter().rect_filled(
-                                close_r,
-                                CornerRadius::same(5),
-                                alpha_tint(theme.red, 30),
-                            );
-                        }
-                        paint_sf_icon(
-                            ui.painter(),
-                            close_r.shrink(5.0),
-                            SfIcon::Xmark,
-                            if cresp.hovered() {
-                                theme.red
-                            } else {
-                                theme.tertiary_label
-                            },
-                        );
-                        if cresp.clicked() {
-                            to_close = Some(conn.id.clone());
-                        }
+            paint_centered_galley(
+                ui.painter(),
+                body_r.center().x - g.size().x * 0.5,
+                body_r.center().y,
+                g,
+                theme.tertiary_label,
+            );
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("cc_conn_rows")
+            .auto_shrink([false, false])
+            .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for idx in range {
+                    let c = &rows[idx];
+                    let is_sel = host.selected_connection_id.as_deref() == Some(c.id.as_str());
+                    let (rr, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
+                    let bg = if is_sel {
+                        theme.accent_soft
+                    } else if resp.hovered() {
+                        theme.hover_bg
+                    } else if idx % 2 == 1 {
+                        theme.table_alt_row
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(rr, CornerRadius::ZERO, bg);
                     }
-                });
-        });
 
-    if let Some((host_str, policy, conn_id)) = quick_rule {
-        host.add_custom_rule("DOMAIN".to_owned(), host_str, policy);
-        host.close_connection(conn_id);
-    } else if let Some(id) = to_close {
-        host.close_connection(id);
+                    let proc_s = if c.process.is_empty() { "—" } else { &c.process };
+                    let target_host = if !c.host.is_empty() {
+                        &c.host
+                    } else {
+                        &c.destination_ip
+                    };
+                    let target_s = if c.destination_port.is_empty() {
+                        target_host.to_owned()
+                    } else {
+                        format!("{target_host}:{}", c.destination_port)
+                    };
+                    let rule_s = if c.rule_payload.is_empty() {
+                        c.rule.clone()
+                    } else {
+                        format!("{}, {}", c.rule, c.rule_payload)
+                    };
+                    let node_s = c.chains.first().map_or("—", String::as_str);
+                    let is_direct = node_s.eq_ignore_ascii_case("DIRECT")
+                        || node_s.eq_ignore_ascii_case("REJECT");
+                    let node_col = if is_direct {
+                        theme.tertiary_label
+                    } else if is_sel {
+                        theme.accent
+                    } else {
+                        theme.label
+                    };
+                    let traf_s = format_bytes(c.upload.saturating_add(c.download));
+
+                    let cy = rr.center().y;
+                    paint_col_text(ui, x_proc, c_proc - 10.0, cy, proc_s, true, theme.label);
+                    paint_col_text(ui, x_target, c_target - 12.0, cy, &target_s, true, theme.label);
+                    paint_col_text(ui, x_rule, c_rule - 12.0, cy, &rule_s, true, theme.secondary_label);
+                    paint_col_text(ui, x_node, c_node - 10.0, cy, node_s, false, node_col);
+                    paint_col_text_right(ui, x_traf_end, cy, &traf_s, true, theme.secondary_label);
+
+                    if resp.clicked() {
+                        new_sel = Some(c.id.clone());
+                    }
+                    if resp.secondary_clicked() {
+                        new_sel = Some(c.id.clone());
+                        let pos = resp.interact_pointer_pos().unwrap_or(rr.center());
+                        open_menu = Some(ActiveContextMenu::Connection {
+                            anchor: pos,
+                            conn_id: c.id.clone(),
+                            host: target_host.to_owned(),
+                            process: c.process.clone(),
+                        });
+                    }
+                }
+            });
+    });
+
+    if let Some(id) = new_sel {
+        host.selected_connection_id = Some(id);
+    }
+    if let Some(menu) = open_menu {
+        host.active_menu = Some(menu);
+    }
+
+    // Bottom single-line detail bar for selected connection (`38px`)
+    if let Some(sel) = selected_conn {
+        let bar_r = Rect::from_min_max(Pos2::new(full.min.x, table_bottom), full.max);
+        ui.painter()
+            .rect_filled(bar_r, CornerRadius::ZERO, theme.toolbar_bg);
+        ui.painter().line_segment(
+            [
+                Pos2::new(bar_r.min.x, bar_r.min.y + 0.5),
+                Pos2::new(bar_r.max.x, bar_r.min.y + 0.5),
+            ],
+            Stroke::new(1.0, theme.hairline),
+        );
+
+        let proc_s = if sel.process.is_empty() { "—" } else { &sel.process };
+        let ip_s = if sel.destination_ip.is_empty() {
+            &sel.host
+        } else {
+            &sel.destination_ip
+        };
+        let net_s = sel.network.to_ascii_uppercase();
+        let info_s = format!(
+            "{proc_s}  ·  {ip_s}:{} ({net_s})  ·  ↑ {}  ↓ {}",
+            sel.destination_port,
+            format_bytes(sel.upload),
+            format_bytes(sel.download),
+        );
+        paint_col_text(
+            ui,
+            bar_r.min.x + 20.0,
+            (bar_r.width() - 120.0).max(120.0),
+            bar_r.center().y,
+            &info_s,
+            true,
+            theme.secondary_label,
+        );
+
+        let btn_r = Rect::from_min_max(
+            Pos2::new(bar_r.max.x - 100.0, bar_r.min.y),
+            Pos2::new(bar_r.max.x - 16.0, bar_r.max.y),
+        );
+        ui.scope_builder(UiBuilder::new().max_rect(btn_r), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if swift_button(ui, tr("Disconnect"), SwiftButtonStyle::Bordered, None, 56.0, true, theme) {
+                    host.close_connection(sel.id.clone());
+                    host.selected_connection_id = None;
+                }
+            });
+        });
     }
 }
 
-fn paint_micro_rule_btn(
-    ui: &mut Ui,
-    id_salt: (&str, &str),
-    rect: Rect,
-    label: &str,
-    tint: Color32,
-) -> bool {
-    let resp = ui
-        .interact(rect, ui.scope_id().with(id_salt), Sense::click())
-        .on_hover_cursor(CursorIcon::PointingHand);
-    let bg = alpha_tint(tint, if resp.hovered() { 52 } else { 24 });
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    let g = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), ui_font(10.5), tint);
-    paint_galley_in_rect(ui.painter(), rect, g, tint);
-    resp.clicked()
+// ─────────────────────────────────────────────────────────────────────────────
+// 05 · Rules (`Priority Rules` | `All Rules`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub fn show_rules_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
+    match host.rules_tab {
+        RulesSubTab::Priority => show_priority_rules(ui, host, theme),
+        RulesSubTab::All => show_all_rules(ui, host, theme),
+    }
 }
 
-fn show_rules_table_body(ui: &mut Ui, host: &ClashPanelHost, theme: &XcodeTheme) {
-    let query = host.rule_search_query.trim().to_ascii_lowercase();
-    let filtered: Vec<(usize, &RuleItem)> = host
+fn show_priority_rules(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
+    let rules = host.settings.custom_rules.clone();
+    if rules.is_empty() {
+        let full = ui.max_rect();
+        let g = ui.painter().layout_no_wrap(
+            tr("No custom rules").to_owned(),
+            ui_font(13.0),
+            theme.tertiary_label,
+        );
+        paint_centered_galley(
+            ui.painter(),
+            full.center().x - g.size().x * 0.5,
+            full.center().y,
+            g,
+            theme.tertiary_label,
+        );
+        return;
+    }
+
+    let mut toggle_idx: Option<usize> = None;
+    let mut open_menu: Option<(Pos2, usize)> = None;
+    let mut drag_swap: Option<(usize, usize)> = None;
+    let drag_key = egui::Id::NULL.with("cc_rule_drag_idx");
+    let dragging_from: Option<usize> = ui.ctx().data_mut(|d| d.get_temp(drag_key));
+
+    swift_detail_scroll(ui, "cc_priority_rules", 24.0, |ui, width| {
+        swift_grouped_card(ui, width, theme, |ui, w| {
+            let total = rules.len();
+            let row_h = 48.0;
+            for (idx, rule) in rules.iter().enumerate() {
+                let has_div = idx + 1 < total;
+                let (rr, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+                let is_menu = matches!(
+                    host.active_menu,
+                    Some(ActiveContextMenu::PriorityRule { idx: mi, .. }) if mi == idx
+                );
+                let is_drag_src = dragging_from == Some(idx);
+                if is_menu || is_drag_src {
+                    ui.painter()
+                        .rect_filled(rr, CornerRadius::ZERO, theme.accent_soft);
+                } else if resp.hovered() {
+                    ui.painter()
+                        .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
+                }
+
+                // Drag handle on far left
+                let grip_r = Rect::from_min_size(rr.min, Vec2::new(36.0, row_h));
+                let grip_resp = ui
+                    .interact(grip_r, ui.scope_id().with(("rule_grip", idx)), Sense::drag())
+                    .on_hover_cursor(CursorIcon::Grab);
+                paint_sf_icon(
+                    ui.painter(),
+                    Rect::from_center_size(Pos2::new(rr.min.x + 18.0, rr.center().y), Vec2::splat(13.5)),
+                    SfIcon::GripVertical,
+                    theme.tertiary_label,
+                );
+                if grip_resp.drag_started() {
+                    ui.ctx().data_mut(|d| d.insert_temp(drag_key, idx));
+                }
+                if dragging_from.is_some()
+                    && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rr.contains(p)))
+                    && ui.input(|i| i.pointer.any_released())
+                    && let Some(from) = dragging_from
+                    && from != idx
+                {
+                    drag_swap = Some((from, idx));
+                }
+
+                // Right-side toggle + policy label
+                let right_r = Rect::from_min_max(
+                    Pos2::new(rr.max.x - 190.0, rr.min.y),
+                    Pos2::new(rr.max.x - 16.0, rr.max.y),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(right_r), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        if swift_toggle(ui, &format!("prule_tog_{idx}"), rule.enabled, true, theme) {
+                            toggle_idx = Some(idx);
+                        }
+                        let pol_col = if !rule.enabled {
+                            theme.tertiary_label
+                        } else if rule.policy.eq_ignore_ascii_case("DIRECT") {
+                            theme.secondary_label
+                        } else if rule.policy.eq_ignore_ascii_case("REJECT") {
+                            theme.tertiary_label
+                        } else {
+                            theme.accent
+                        };
+                        ui.label(
+                            egui::RichText::new(&rule.policy)
+                                .font(ui_font(12.5))
+                                .color(pol_col),
+                        );
+                    });
+                });
+
+                // Rule type + payload
+                let type_x = rr.min.x + 36.0;
+                let type_w = 132.0;
+                let pay_x = type_x + type_w;
+                let pay_w = (right_r.min.x - pay_x - 12.0).max(80.0);
+                let type_col = if rule.enabled {
+                    theme.secondary_label
+                } else {
+                    theme.tertiary_label
+                };
+                let pay_col = if rule.enabled {
+                    theme.label
+                } else {
+                    theme.tertiary_label
+                };
+                paint_col_text(ui, type_x, type_w - 8.0, rr.center().y, &rule.rule_type, true, type_col);
+                paint_col_text(ui, pay_x, pay_w, rr.center().y, &rule.payload, true, pay_col);
+
+                if has_div {
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(rr.min.x + 16.0, rr.max.y - 0.5),
+                            Pos2::new(rr.max.x, rr.max.y - 0.5),
+                        ],
+                        Stroke::new(1.0, theme.hairline),
+                    );
+                }
+
+                if resp.secondary_clicked() {
+                    let pos = resp.interact_pointer_pos().unwrap_or(rr.center());
+                    open_menu = Some((pos, idx));
+                }
+            }
+        });
+    });
+
+    if ui.input(|i| i.pointer.any_released()) && dragging_from.is_some() {
+        ui.ctx().data_mut(|d| d.remove::<usize>(drag_key));
+    }
+    if let Some((from, to)) = drag_swap {
+        host.reorder_custom_rule(from, to);
+    }
+    if let Some(idx) = toggle_idx {
+        host.toggle_custom_rule(idx);
+    }
+    if let Some((pos, idx)) = open_menu {
+        host.active_menu = Some(ActiveContextMenu::PriorityRule { anchor: pos, idx });
+    }
+}
+
+fn show_all_rules(ui: &mut Ui, host: &ClashPanelHost, theme: &XcodeTheme) {
+    let full = ui.max_rect();
+    let q = host.rule_search_query.trim().to_ascii_lowercase();
+    let enabled_custom = host
+        .settings
+        .custom_rules
+        .iter()
+        .filter(|r| r.enabled)
+        .count();
+
+    let rows: Vec<(usize, &_)> = host
         .rules
         .iter()
         .enumerate()
         .filter(|(_, r)| {
-            query.is_empty()
-                || r.rule_type.to_ascii_lowercase().contains(&query)
-                || r.payload.to_ascii_lowercase().contains(&query)
-                || r.proxy.to_ascii_lowercase().contains(&query)
+            if q.is_empty() {
+                return true;
+            }
+            r.rule_type.to_ascii_lowercase().contains(&q)
+                || r.payload.to_ascii_lowercase().contains(&q)
+                || r.proxy.to_ascii_lowercase().contains(&q)
         })
         .collect();
 
-    let table_w = ui.available_width().max(260.0);
-    let table_h = ui.available_height().max(120.0);
+    let w = full.width().max(360.0);
+    let pad_l = 20.0;
+    let pad_r = 20.0;
+    let usable = w - pad_l - pad_r;
+    let c_idx = 48.0;
+    let c_type = 160.0;
+    let c_pol = (usable * 0.20).clamp(96.0, 180.0);
+    let c_pay = (usable - c_idx - c_type - c_pol).max(120.0);
 
-    Frame::NONE
-        .fill(theme.card_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::ZERO)
-        .show(ui, |ui| {
-            ui.set_width(table_w);
-            ui.set_height(table_h);
-            ui.spacing_mut().item_spacing.y = 0.0;
+    let x_idx = full.min.x + pad_l;
+    let x_type = x_idx + c_idx;
+    let x_pay = x_type + c_type;
+    let x_pol = x_pay + c_pay;
 
-            let c_idx = 56.0;
-            let c_type = 148.0;
-            let c_pol = 160.0;
-            let c_pay = (table_w - c_idx - c_type - c_pol).max(120.0);
+    let hdr_r = Rect::from_min_size(full.min, Vec2::new(w, HDR_H));
+    ui.painter()
+        .rect_filled(hdr_r, CornerRadius::ZERO, theme.window_bg);
+    ui.painter().line_segment(
+        [
+            Pos2::new(hdr_r.min.x, hdr_r.max.y - 0.5),
+            Pos2::new(hdr_r.max.x, hdr_r.max.y - 0.5),
+        ],
+        Stroke::new(1.0, theme.hairline),
+    );
+    paint_col_text(ui, x_idx, c_idx - 4.0, hdr_r.center().y, "#", true, theme.tertiary_label);
+    paint_col_text(ui, x_type, c_type - 8.0, hdr_r.center().y, tr("Type"), false, theme.tertiary_label);
+    paint_col_text(ui, x_pay, c_pay - 8.0, hdr_r.center().y, tr("Match"), false, theme.tertiary_label);
+    paint_col_text(ui, x_pol, c_pol - 8.0, hdr_r.center().y, tr("Policy"), false, theme.tertiary_label);
 
-            let (hr, _) = ui.allocate_exact_size(Vec2::new(table_w, 30.0), Sense::hover());
-            let cols = [
-                ("#", c_idx),
-                (tr("Type"), c_type),
-                (tr("Payload"), c_pay),
-                (tr("Policy"), c_pol),
-            ];
-            let mut hx = hr.min.x + 14.0;
-            for (lbl, cw) in cols {
-                paint_clipped_cell(
-                    ui,
-                    Rect::from_min_size(Pos2::new(hx, hr.min.y), Vec2::new(cw - 10.0, 30.0)),
-                    lbl,
-                    ui_font(11.0),
-                    theme.secondary_label,
-                );
-                hx += cw;
-            }
-            ui.painter().line_segment(
-                [
-                    Pos2::new(hr.min.x, hr.max.y - 0.5),
-                    Pos2::new(hr.max.x, hr.max.y - 0.5),
-                ],
-                Stroke::new(1.0, theme.hairline),
+    let body_r = Rect::from_min_max(Pos2::new(full.min.x, hdr_r.max.y), full.max);
+    ui.scope_builder(UiBuilder::new().max_rect(body_r), |ui| {
+        if rows.is_empty() {
+            let g = ui.painter().layout_no_wrap(
+                tr("No rules").to_owned(),
+                ui_font(13.0),
+                theme.tertiary_label,
             );
+            paint_centered_galley(
+                ui.painter(),
+                body_r.center().x - g.size().x * 0.5,
+                body_r.center().y,
+                g,
+                theme.tertiary_label,
+            );
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("cc_all_rules")
+            .auto_shrink([false, false])
+            .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for pos in range {
+                    let (orig_idx, r) = rows[pos];
+                    let is_custom = orig_idx < enabled_custom;
+                    let (rr, _) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::hover());
+                    if pos % 2 == 1 {
+                        ui.painter()
+                            .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
+                    }
+                    let num_s = (orig_idx + 1).to_string();
+                    let num_col = if is_custom {
+                        theme.accent
+                    } else {
+                        theme.tertiary_label
+                    };
+                    let is_direct = r.proxy.eq_ignore_ascii_case("DIRECT")
+                        || r.proxy.eq_ignore_ascii_case("REJECT");
+                    let pol_col = if is_direct {
+                        theme.tertiary_label
+                    } else if is_custom {
+                        theme.accent
+                    } else {
+                        theme.label
+                    };
+                    let pay_s = if r.payload.is_empty() { "*" } else { &r.payload };
+                    let cy = rr.center().y;
+                    paint_col_text(ui, x_idx, c_idx - 4.0, cy, &num_s, true, num_col);
+                    paint_col_text(ui, x_type, c_type - 10.0, cy, &r.rule_type, true, theme.secondary_label);
+                    paint_col_text(ui, x_pay, c_pay - 12.0, cy, pay_s, true, theme.label);
+                    paint_col_text(ui, x_pol, c_pol - 8.0, cy, &r.proxy, false, pol_col);
+                }
+            });
+    });
+}
 
-            if filtered.is_empty() {
-                let (er, _) = ui.allocate_exact_size(
-                    Vec2::new(table_w, (table_h - 32.0).max(90.0)),
-                    Sense::hover(),
-                );
-                let empty_lbl = if matches!(host.core_state, CoreState::Starting) {
-                    tr("Loading routing rules...")
-                } else {
-                    tr("No matching rules")
-                };
-                let _ = paint_swift_empty_state(
-                    ui,
-                    er,
-                    SfIcon::Branch,
-                    empty_lbl,
-                    "",
-                    None,
-                    theme,
-                );
-                return;
+// ─────────────────────────────────────────────────────────────────────────────
+// 06 · Logs (plain monospace colored stream, zero pill badges)
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub fn show_logs_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
+    let full = ui.max_rect();
+    let q = host.log_search_query.trim().to_ascii_lowercase();
+    let filter = host.log_filter_level;
+
+    let rows: Vec<(usize, &_)> = host
+        .logs
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            if let Some(lvl) = filter
+                && e.level != lvl
+            {
+                return false;
             }
+            q.is_empty() || e.payload.to_ascii_lowercase().contains(&q)
+        })
+        .collect();
 
-            ScrollArea::vertical()
-                .id_salt("cc_rules_vscroll")
-                .auto_shrink([false, false])
-                .show_rows(ui, 30.0, filtered.len(), |ui, range| {
+    if rows.is_empty() {
+        let g = ui.painter().layout_no_wrap(
+            tr("No logs").to_owned(),
+            ui_font(13.0),
+            theme.tertiary_label,
+        );
+        paint_centered_galley(
+            ui.painter(),
+            full.center().x - g.size().x * 0.5,
+            full.center().y,
+            g,
+            theme.tertiary_label,
+        );
+        return;
+    }
+
+    let w = full.width().max(320.0);
+    let log_h = 28.0;
+    let x_time = full.min.x + 20.0;
+    let x_lvl = x_time + 72.0;
+    let x_msg = x_lvl + 52.0;
+    let msg_w = (full.max.x - 20.0 - x_msg).max(120.0);
+
+    let mut new_sel: Option<usize> = None;
+    let mut open_menu: Option<(Pos2, String)> = None;
+
+    ScrollArea::vertical()
+        .id_salt("cc_logs_stream")
+        .auto_shrink([false, false])
+        .stick_to_bottom(!host.log_paused)
+        .show_rows(ui, log_h, rows.len(), |ui, range| {
+            Frame::NONE
+                .inner_margin(Margin::symmetric(0, 6))
+                .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for row_i in range {
-                        let Some(&(orig_idx, rule)) = filtered.get(row_i) else {
-                            continue;
-                        };
-                        let (rr, _) =
-                            ui.allocate_exact_size(Vec2::new(table_w, 30.0), Sense::hover());
-                        if row_i % 2 == 1 {
+                    for pos in range {
+                        let (orig_idx, entry) = rows[pos];
+                        let is_sel = host.selected_log_idx == Some(orig_idx);
+                        let (rr, resp) =
+                            ui.allocate_exact_size(Vec2::new(w, log_h), Sense::click());
+                        if is_sel {
+                            ui.painter()
+                                .rect_filled(rr, CornerRadius::ZERO, theme.accent_soft);
+                        } else if resp.hovered() {
                             ui.painter()
                                 .rect_filled(rr, CornerRadius::ZERO, theme.table_alt_row);
                         }
 
-                        let mut rx = rr.min.x + 14.0;
-                        let idx_s = (orig_idx + 1).to_string();
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_idx - 10.0, 30.0)),
-                            &idx_s,
-                            mono_font(11.0),
-                            theme.tertiary_label,
-                        );
-                        rx += c_idx;
-
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_type - 12.0, 30.0)),
-                            &rule.rule_type,
-                            mono_font(11.0),
-                            theme.indigo,
-                        );
-                        rx += c_type;
-
-                        let payload_txt = if rule.payload.is_empty() {
-                            "*"
-                        } else {
-                            rule.payload.as_str()
+                        let time_s = format_hms(entry.timestamp_secs);
+                        let (lvl_s, lvl_col, msg_col) = match entry.level {
+                            LogLevel::Debug => ("DBG", theme.tertiary_label, theme.secondary_label),
+                            LogLevel::Info => ("INFO", theme.tertiary_label, theme.label),
+                            LogLevel::Warning => ("WARN", theme.warn_text, theme.label),
+                            LogLevel::Error => ("ERR", theme.danger_text, theme.danger_text),
                         };
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_pay - 12.0, 30.0)),
-                            payload_txt,
-                            mono_font(11.5),
-                            theme.label,
-                        );
-                        rx += c_pay;
+                        let cy = rr.center().y;
+                        paint_col_text(ui, x_time, 66.0, cy, &time_s, true, theme.tertiary_label);
+                        paint_col_text(ui, x_lvl, 44.0, cy, lvl_s, true, lvl_col);
+                        paint_col_text(ui, x_msg, msg_w, cy, &entry.payload, true, msg_col);
 
-                        let pol_col = if rule.proxy.eq_ignore_ascii_case("DIRECT") {
-                            theme.green
-                        } else if rule.proxy.eq_ignore_ascii_case("REJECT") {
-                            theme.red
-                        } else {
-                            theme.accent
-                        };
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rx, rr.min.y), Vec2::new(c_pol - 20.0, 30.0)),
-                            &rule.proxy,
-                            ui_font(11.5),
-                            pol_col,
-                        );
+                        if resp.clicked() {
+                            new_sel = Some(orig_idx);
+                        }
+                        if resp.secondary_clicked() {
+                            new_sel = Some(orig_idx);
+                            let pos = resp.interact_pointer_pos().unwrap_or(rr.center());
+                            let line = format!("{time_s} {lvl_s} {}", entry.payload);
+                            open_menu = Some((pos, line));
+                        }
                     }
                 });
         });
+
+    if let Some(i) = new_sel {
+        host.selected_log_idx = Some(i);
+    }
+    if let Some((pos, line)) = open_menu {
+        host.active_menu = Some(ActiveContextMenu::LogRow {
+            anchor: pos,
+            line_text: line,
+        });
+    }
 }
 
-fn show_logs_console_body(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeTheme) {
-    ui.horizontal(|ui| {
-        let levels = [
-            tr("All Levels"),
-            tr("Info"),
-            tr("Warning"),
-            tr("Error"),
-        ];
-        let cur_idx = match host.log_filter_level {
-            None => 0,
-            Some(LogLevel::Info | LogLevel::Debug) => 1,
-            Some(LogLevel::Warning) => 2,
-            Some(LogLevel::Error) => 3,
-        };
-        if let Some(next) = swift_segmented(ui, "logs_lvl_seg", &levels, cur_idx, 56.0, theme) {
-            host.log_filter_level = match next {
-                1 => Some(LogLevel::Info),
-                2 => Some(LogLevel::Warning),
-                3 => Some(LogLevel::Error),
-                _ => None,
-            };
-        }
-    });
-
-    ui.add_space(8.0);
-
-    let query = host.log_search_query.trim().to_ascii_lowercase();
-    let min_lvl = host.log_filter_level;
-    let filtered: Vec<&LogEntry> = host
-        .logs
-        .iter()
-        .filter(|e| min_lvl.is_none_or(|m| e.level >= m))
-        .filter(|e| query.is_empty() || e.payload.to_ascii_lowercase().contains(&query))
-        .collect();
-
-    let box_w = ui.available_width().max(260.0);
-    let box_h = ui.available_height().max(120.0);
-    let console_bg = if theme.is_dark {
-        Color32::from_rgb(0x14, 0x15, 0x18)
+fn format_hms(unix_secs: i64) -> String {
+    if unix_secs <= 0 {
+        return "--:--:--".to_owned();
+    }
+    let s = (unix_secs % 60).abs();
+    if let Some((_, _, _, hh, mm)) = craft_win_shell::native_local_time_from_unix(unix_secs) {
+        format!("{hh:02}:{mm:02}:{s:02}")
     } else {
-        Color32::from_rgb(0xFF, 0xFF, 0xFF)
-    };
-
-    Frame::NONE
-        .fill(console_bg)
-        .stroke(Stroke::new(1.0, theme.card_border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(0, 6))
-        .show(ui, |ui| {
-            ui.set_width(box_w);
-            ui.set_height((box_h - 12.0).max(80.0));
-
-            if filtered.is_empty() {
-                let (er, _) = ui.allocate_exact_size(
-                    Vec2::new(box_w, (box_h - 24.0).max(90.0)),
-                    Sense::hover(),
-                );
-                let _ = paint_swift_empty_state(
-                    ui,
-                    er,
-                    SfIcon::Terminal,
-                    tr("No console output"),
-                    "",
-                    None,
-                    theme,
-                );
-                return;
-            }
-
-            ScrollArea::vertical()
-                .id_salt("cc_console_vscroll")
-                .stick_to_bottom(!host.log_paused)
-                .auto_shrink([false, false])
-                .show_rows(ui, 24.0, filtered.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for row_i in range {
-                        let Some(entry) = filtered.get(row_i) else {
-                            continue;
-                        };
-                        let (rr, _) =
-                            ui.allocate_exact_size(Vec2::new(box_w, 24.0), Sense::hover());
-
-                        let ts = if let Some((_, _, _, hh, mm)) =
-                            craft_win_shell::native_local_time_from_unix(entry.timestamp_secs)
-                        {
-                            let ss = (entry.timestamp_secs.rem_euclid(60)) as u16;
-                            format!("{hh:02}:{mm:02}:{ss:02}")
-                        } else {
-                            "00:00:00".to_owned()
-                        };
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_size(Pos2::new(rr.min.x + 12.0, rr.min.y), Vec2::new(62.0, 24.0)),
-                            &ts,
-                            mono_font(11.0),
-                            theme.tertiary_label,
-                        );
-
-                        let lvl_col = match entry.level {
-                            LogLevel::Error => theme.red,
-                            LogLevel::Warning => theme.orange,
-                            LogLevel::Info => theme.accent,
-                            LogLevel::Debug => theme.secondary_label,
-                        };
-                        let badge_r = Rect::from_min_size(
-                            Pos2::new(rr.min.x + 78.0, rr.center().y - 8.5),
-                            Vec2::new(46.0, 17.0),
-                        );
-                        ui.painter().rect_filled(
-                            badge_r,
-                            CornerRadius::same(4),
-                            alpha_tint(lvl_col, if theme.is_dark { 36 } else { 24 }),
-                        );
-                        let lg = ui.painter().layout_no_wrap(
-                            entry.level.as_label().to_owned(),
-                            mono_font(10.0),
-                            lvl_col,
-                        );
-                        paint_galley_in_rect(ui.painter(), badge_r, lg, lvl_col);
-
-                        paint_clipped_cell(
-                            ui,
-                            Rect::from_min_max(
-                                Pos2::new(rr.min.x + 132.0, rr.min.y),
-                                Pos2::new(rr.max.x - 12.0, rr.max.y),
-                            ),
-                            &entry.payload,
-                            mono_font(11.5),
-                            theme.label,
-                        );
-                    }
-                });
-        });
+        let day_secs = unix_secs.rem_euclid(86_400);
+        format!(
+            "{:02}:{:02}:{:02}",
+            day_secs / 3600,
+            (day_secs % 3600) / 60,
+            day_secs % 60
+        )
+    }
 }
 
-fn paint_clipped_cell(
+fn paint_col_text(
     ui: &Ui,
-    cell: Rect,
+    x: f32,
+    max_w: f32,
+    cy: f32,
     text: &str,
-    font: egui::FontId,
+    mono: bool,
     color: Color32,
 ) {
-    if cell.width() <= 4.0 {
-        return;
-    }
-    let p = ui.painter_at(cell);
-    let g = p.layout_no_wrap(text.to_owned(), font, color);
-    paint_centered_galley(&p, cell.min.x, cell.center().y, g, color);
+    let font = if mono { mono_font(12.0) } else { ui_font(12.5) };
+    let clip = Rect::from_min_max(Pos2::new(x, cy - 14.0), Pos2::new(x + max_w.max(12.0), cy + 14.0));
+    let tp = ui.painter_at(clip);
+    let g = tp.layout_no_wrap(text.to_owned(), font, color);
+    paint_centered_galley(&tp, x, cy, g, color);
+}
+
+fn paint_col_text_right(
+    ui: &Ui,
+    right_x: f32,
+    cy: f32,
+    text: &str,
+    mono: bool,
+    color: Color32,
+) {
+    let font = if mono { mono_font(12.0) } else { ui_font(12.5) };
+    let g = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    paint_centered_galley(ui.painter(), right_x - g.size().x, cy, g, color);
 }

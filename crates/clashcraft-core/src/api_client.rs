@@ -450,6 +450,19 @@ pub fn parse_connections_json(root: &Value) -> ConnectionsSnapshot {
     if let Some(arr) = root.get("connections").and_then(Value::as_array) {
         for item in arr {
             let meta = item.get("metadata");
+            let process = meta
+                .and_then(|m| m.get("process"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    meta.and_then(|m| m.get("processPath"))
+                        .and_then(Value::as_str)
+                        .and_then(|p| std::path::Path::new(p).file_name())
+                        .and_then(|f| f.to_str())
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_default();
             let host = meta
                 .and_then(|m| m.get("host"))
                 .and_then(Value::as_str)
@@ -491,6 +504,7 @@ pub fn parse_connections_json(root: &Value) -> ConnectionsSnapshot {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                process,
                 host,
                 destination_ip,
                 destination_port,

@@ -102,6 +102,37 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Formats a Unix epoch timestamp (`i64`) into a concise relative time (`12 分钟前`, `3 小时前`).
+#[must_use]
+pub fn format_relative_time(unix_secs: i64) -> String {
+    if unix_secs <= 0 {
+        return "—".to_owned();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let diff = (now - unix_secs).max(0);
+    if is_zh() {
+        if diff < 60 {
+            "刚刚".to_owned()
+        } else if diff < 3600 {
+            format!("{} 分钟前", diff / 60)
+        } else if diff < 86400 {
+            format!("{} 小时前", diff / 3600)
+        } else {
+            format!("{} 天前", diff / 86400)
+        }
+    } else if diff < 60 {
+        "Just now".to_owned()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86400)
+    }
+}
+
 /// Formats a Unix epoch timestamp (`i64`) into `YYYY-MM-DD HH:MM`.
 #[must_use]
 pub fn format_unix_time(unix_secs: i64) -> String {
