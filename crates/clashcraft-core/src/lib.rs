@@ -22,6 +22,7 @@ pub mod core_installer;
 pub mod core_manager;
 pub mod diagnostics;
 pub mod model;
+pub mod network_analysis;
 pub mod profiles;
 pub mod runtime_state;
 pub mod service_ipc;
@@ -38,6 +39,10 @@ pub use core_installer::{
 };
 pub use core_manager::{ClashCoreManager, CoreRunningInfo};
 pub use diagnostics::{ExitIpInfo, parse_exit_ip_json, probe_exit_ip, update_geodata_files};
+pub use network_analysis::{
+    CheckStatus, DiagnosisCategory, DiagnosisCheck, DiagnosisConfidence, DiagnosisInput,
+    DiagnosisReport, RepairAction, run_network_diagnosis,
+};
 pub use model::{
     ActiveConnection, ClashSettings, ConnectionsSnapshot, CoreState, CustomRule, LogEntry,
     LogLevel, ProfileEntry, ProxiesSnapshot, ProxyGroup, ProxyGroupType, ProxyMode, ProxyNode,

@@ -152,6 +152,7 @@ fn dispatch_cli(args: &[&str]) -> Result<Value, String> {
             _ => ops::list_connections(),
         },
         "exit-ip" => ops::probe_exit_ip_json(),
+        "diagnose" => ops::diagnose_network(),
         "repair-proxy" => ops::repair_proxy(),
         "quit" => ops::quit_gui(),
         other => Err(format!("Unknown command: {other}. Run `clashcraft-cli --help`.")),
@@ -203,6 +204,49 @@ fn print_human(cmd: &str, val: &Value) {
                 }
             }
         }
+        "diagnose" => {
+            println!(
+                "[{} / {}] {} ({} ms)",
+                val["category"].as_str().unwrap_or("unknown"),
+                val["confidence"].as_str().unwrap_or("unknown"),
+                val["summary_key"].as_str().unwrap_or(""),
+                val["elapsed_ms"].as_u64().unwrap_or(0),
+            );
+            if let Some(detail) = val["summary_detail"].as_str()
+                && !detail.is_empty()
+            {
+                println!("  {detail}");
+            }
+            if let Some(checks) = val["checks"].as_array() {
+                for c in checks {
+                    let st = c["status"].as_str().unwrap_or("?");
+                    let ms = c["latency_ms"]
+                        .as_u64()
+                        .map_or_else(String::new, |m| format!(" ({m} ms)"));
+                    println!(
+                        "  [{st:<7}] {}: {}{ms}",
+                        c["title_key"].as_str().unwrap_or(""),
+                        c["detail"].as_str().unwrap_or(""),
+                    );
+                }
+            }
+            if let Some(hyps) = val["hypotheses"].as_array()
+                && !hyps.is_empty()
+            {
+                println!("Possible causes:");
+                for h in hyps {
+                    println!("  * {}", h.as_str().unwrap_or(""));
+                }
+            }
+            if let Some(sugs) = val["suggestions"].as_array()
+                && !sugs.is_empty()
+            {
+                println!("Suggestions:");
+                for s in sugs {
+                    println!("  * {}", s.as_str().unwrap_or(""));
+                }
+            }
+        }
         _ => println!("{}", serde_json::to_string_pretty(val).unwrap_or_default()),
     }
 }
@@ -228,6 +272,7 @@ COMMANDS:
   connections [close-all]             List or close active connections
   env [powershell|bash|cmd]           Print proxy export command
   exit-ip                             Probe real outbound IP & geolocation
+  diagnose                            Run layered network analysis (local/network/subscription)
   repair-proxy                        Clear any stale loopback Windows system proxy
   quit                                Cleanly exit the running ClashCraft GUI
   mcp                                 Start MCP JSON-RPC 2.0 server over stdio",

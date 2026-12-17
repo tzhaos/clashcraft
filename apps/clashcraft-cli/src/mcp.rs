@@ -129,6 +129,7 @@ fn dispatch_tool_call(params: &Value) -> Value {
         }
         "list_connections" => ops::list_connections(),
         "probe_exit_ip" => ops::probe_exit_ip_json(),
+        "diagnose_network" => ops::diagnose_network(),
         "repair_proxy" => ops::repair_proxy(),
         _ => Err(format!("Unknown tool: {name}")),
     };
@@ -257,6 +258,11 @@ fn tool_definitions() -> Value {
             "name": "probe_exit_ip",
             "description": "Probe the real outbound IP address, city/country, ISP, and RTT routed through ClashCraft's mixed port.",
             "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "diagnose_network",
+            "description": "Run an on-demand layered network diagnosis across local settings (core, system proxy, clock skew), direct network (DNS, captive portal, HTTPS/TLS, baseline RTT), and proxy/subscription nodes (current node, diverse sample, raw TCP reachability). Returns category, confidence, evidence checks, possible causes, suggestions, and safe repair actions.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "repair_proxy",

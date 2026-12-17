@@ -19,9 +19,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clashcraft_core::{
     ClashApiClient, ClashCoreManager, ClashRuntimeState, ClashSettings, ConnectionsSnapshot,
-    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, CustomRule, ExitIpInfo,
-    LogEntry, LogLevel, ProfileEntry, ProfileStore, ProxiesSnapshot, ProxyMode, RuleItem,
-    SystemProxyController, TrafficSample, WsStreamConfig, clear_runtime_state,
+    CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, CustomRule, DiagnosisInput,
+    DiagnosisReport, ExitIpInfo, LogEntry, LogLevel, ProfileEntry, ProfileStore, ProxiesSnapshot,
+    ProxyMode, RepairAction, RuleItem, SystemProxyController, TrafficSample, WsStreamConfig,
+    clear_runtime_state, clear_stale_loopback_proxy,
     client_probe_service, client_service_start_core, client_service_stop_core,
     default_clash_data_dir, default_windows_proxy_bypass, discover_existing_core,
     generate_minimal_fallback_yaml, import_local_core, import_local_yaml_profile,
@@ -272,6 +273,7 @@ enum ClashEvent {
         active_id: Option<String>,
         notice: Option<(String, bool)>,
     },
+    DiagnosisFinished(DiagnosisReport),
     Notice {
         text: String,
         is_error: bool,
@@ -343,6 +345,9 @@ pub struct ClashPanelHost {
     pub live_tun_verified: Option<bool>,
     pub exit_ip_info: Option<ExitIpInfo>,
     pub exit_ip_probing: bool,
+    pub show_diagnosis_modal: bool,
+    pub diagnosis_running: bool,
+    pub diagnosis_report: Option<DiagnosisReport>,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
     pub edit_profile_dialog: Option<EditProfileDialogState>,
     pub edit_rule_dialog: Option<EditRuleDialogState>,
@@ -429,6 +434,9 @@ impl ClashPanelHost {
             live_tun_verified: None,
             exit_ip_info: None,
             exit_ip_probing: false,
+            show_diagnosis_modal: false,
+            diagnosis_running: false,
+            diagnosis_report: None,
             add_sub_dialog: None,
             edit_profile_dialog: None,
             edit_rule_dialog: None,
@@ -1262,6 +1270,74 @@ impl ClashPanelHost {
         self.active_controller.clear();
         self.active_secret.clear();
         self.auto_restart_attempts = 0;
+    }
+
+    /// Opens the network analysis sheet and runs layered probes off-thread.
+    pub fn run_network_diagnosis(&mut self) {
+        self.show_diagnosis_modal = true;
+        if self.diagnosis_running {
+            return;
+        }
+        self.diagnosis_running = true;
+        let active_profile = self
+            .settings
+            .active_profile_id
+            .as_deref()
+            .and_then(|id| self.profiles.iter().find(|p| p.id == id))
+            .cloned();
+        let profile_yaml_path = active_profile
+            .as_ref()
+            .map(|p| ProfileStore::new(self.data_dir.clone()).profile_yaml_path(&p.file_name));
+        let controller_addr = (!self.active_controller.is_empty()).then(|| self.active_controller.clone());
+        let input = DiagnosisInput {
+            settings: self.settings.clone(),
+            controller_addr,
+            controller_secret: self.active_secret.clone(),
+            active_profile,
+            profile_yaml_path,
+            primary_group: self.selected_group.clone(),
+            tun_verified: self.live_tun_verified,
+            skip_os_proxy: self.isolated,
+        };
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let report = clashcraft_core::run_network_diagnosis(&input);
+            let _ = tx.send(ClashEvent::DiagnosisFinished(report));
+            wake(&waker);
+        });
+    }
+
+    /// Executes a recommended safe repair action produced by [`run_network_diagnosis`].
+    pub fn apply_repair_action(&mut self, action: RepairAction) {
+        match action {
+            RepairAction::StartCore => self.start_core(),
+            RepairAction::RepairSystemProxy => {
+                if !self.isolated {
+                    let _ = clear_stale_loopback_proxy(self.settings.mixed_port);
+                }
+                if self.is_core_running() && self.settings.system_proxy_enabled {
+                    let _ = self.proxy_ctrl.reassert(
+                        self.settings.mixed_port,
+                        &self.settings.system_proxy_bypass,
+                    );
+                }
+                self.push_success(crate::i18n::tr("System proxy repaired"));
+            }
+            RepairAction::SwitchModeRule => self.switch_mode(ProxyMode::Rule),
+            RepairAction::SwitchFastestNode { group, node, .. } => {
+                self.select_node(group, node);
+            }
+            RepairAction::UpdateActiveSubscription { profile_id } => {
+                self.update_profile(profile_id);
+            }
+            RepairAction::DisableProxyTemporarily => {
+                self.toggle_system_proxy(false);
+                if self.live_tun_verified.unwrap_or(self.settings.tun_enabled) {
+                    self.toggle_tun(false);
+                }
+            }
+        }
     }
 
     /// Probes the current outbound exit IP, location, and latency through the local mixed proxy port.
@@ -2194,6 +2270,10 @@ impl ClashPanelHost {
                 active_id,
                 notice,
             } => self.apply_profiles_changed(profiles, active_id, notice),
+            ClashEvent::DiagnosisFinished(report) => {
+                self.diagnosis_running = false;
+                self.diagnosis_report = Some(report);
+            }
             ClashEvent::Notice { text, is_error } => {
                 self.busy_label = None;
                 if is_error {

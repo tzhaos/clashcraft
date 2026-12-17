@@ -1,5 +1,6 @@
 //! Minimalist Apple macOS (`1040×680` = `176px` sidebar + `44px` single-layer header + single detail canvas).
 
+pub mod diagnostics_modal;
 pub mod overview;
 pub mod profiles;
 pub mod proxies;
@@ -244,8 +245,10 @@ pub fn show_clashcraft_workbench(
         render_active_context_menu(ctx, full, &menu, host, theme);
     }
 
-    // 4. Modal sheets (Import / Edit Subscription / Add-Edit Rule) centered in canvas_rect
-    if host.add_sub_dialog.is_some() {
+    // 4. Modal sheets (Import / Edit Subscription / Add-Edit Rule / Network Analysis) centered in canvas_rect
+    if host.show_diagnosis_modal {
+        diagnostics_modal::render_diagnosis_modal(ctx, canvas_rect, host, theme);
+    } else if host.add_sub_dialog.is_some() {
         render_import_subscription_modal(ctx, canvas_rect, host, theme);
     } else if host.edit_profile_dialog.is_some() {
         render_edit_profile_modal(ctx, canvas_rect, host, theme);
@@ -962,7 +965,20 @@ fn render_page_header(
                         theme,
                     );
                 }
-                ClashViewTab::Overview | ClashViewTab::Settings => {}
+                ClashViewTab::Overview => {
+                    if swift_button(
+                        ui,
+                        tr("Diagnose"),
+                        SwiftButtonStyle::Bordered,
+                        Some(SfIcon::Shield),
+                        76.0,
+                        true,
+                        theme,
+                    ) {
+                        host.run_network_diagnosis();
+                    }
+                }
+                ClashViewTab::Settings => {}
             }
         });
     });

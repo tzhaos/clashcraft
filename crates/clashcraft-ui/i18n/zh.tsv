@@ -375,3 +375,110 @@ Unified Delay	统一延迟
 Latency test URL must start with http:// or https://	测速地址必须以 http:// 或 https:// 开头
 Latency test URL is invalid	测速地址格式无效
 Latency test URL cannot target localhost or loopback	测速地址不能指向本地回环地址
+Diagnose	网络分析
+Network Analysis	网络分析
+Analyzing network...	正在分析网络...
+Re-run	重新检测
+Copy Report	复制报告
+Healthy	网络正常
+Local Settings	本机设置
+Current Network	所在网络
+Subscription / Node	订阅或节点
+High Latency	延迟偏高
+Inconclusive	待进一步确认
+High Confidence	高置信度
+Medium Confidence	中等置信度
+Low Confidence	低置信度
+Possible Causes	可能的猜测
+Suggestions	处理建议
+Core & Local Port	内核与本地端口
+System Proxy & Route	系统代理与路由
+Active Subscription	当前订阅
+DNS Resolution	DNS 解析
+Captive Portal	网络认证页
+Direct Internet	直连公网
+System Clock	系统时间
+Other Nodes (Sample)	同组抽样节点
+Node TCP Reachability	节点端口 TCP 连通性
+Start Kernel	启动内核
+Repair System Proxy	修复系统代理
+Switch to Rule Mode	切换为规则模式
+Switch Fastest	切至最快节点
+Update Subscription	更新订阅
+Turn Off Proxy	临时关闭代理
+System proxy repaired	已修复系统代理
+Kernel is stopped while system proxy still points to a dead local port	内核未运行，但系统代理仍指向失效的本地端口
+ClashCraft kernel is not running	ClashCraft 内核未运行
+Start the kernel or repair the system proxy to restore connectivity	请启动内核或修复系统代理以恢复联网
+The background kernel exited unexpectedly or another app stopped it	后台内核可能意外退出，或被其他程序终止
+System proxy points to an unreachable local port	系统代理指向了无法连通的本地端口
+Repair system proxy to clear stale loopback settings	请点击修复系统代理以清理残留的本地代理配置
+Another proxy app exited without restoring Windows proxy settings	其他代理软件可能异常退出，未还原 Windows 代理设置
+System clock is out of sync	本机系统时间偏差过大
+Enable automatic time sync in Windows Settings	请在 Windows 设置中开启自动同步时间
+TLS and VMess protocols reject connections when clock drift exceeds 60 seconds	时间偏差超过 60 秒时，TLS 与 VMess 协议会直接拒绝握手
+Active subscription has expired	当前订阅已过期
+Active subscription traffic quota is exhausted	当前订阅流量已用尽
+No active subscription selected	尚未选择激活的订阅
+Active subscription contains no proxy nodes	当前订阅中不包含任何可用节点
+Update the subscription or check your plan status with the provider	请尝试更新订阅，或联系服务商确认套餐状态
+The subscription metadata may be outdated if you recently renewed	若您刚刚续费，本地记录的套餐信息可能尚未刷新
+Current network requires web login (captive portal)	当前网络需要网页登录认证
+Temporarily turn off the proxy and finish logging in via browser	请先临时关闭代理，在浏览器完成登录后再重新开启
+Hotel, cafe, or guest Wi-Fi is redirecting traffic before authentication	酒店、咖啡厅或访客 Wi-Fi 在认证前会重定向所有请求
+DNS resolution appears hijacked or redirected	DNS 解析疑似被劫持或重定向
+DNS resolution failed on the current network	当前网络 DNS 解析失败
+Check Wi-Fi/Ethernet DNS settings or switch to a public DNS like 223.5.5.5	请检查网卡 DNS 设置，或更换为 223.5.5.5 等公共 DNS
+The local router or corporate DNS server is unreachable	本地路由器或公司 DNS 服务器不可达
+Local network policy is filtering or intercepting DNS queries	当前网络策略可能拦截或篡改了 DNS 查询
+Direct internet is blocked; an external proxy is configured	直连公网受阻，且检测到外部代理配置
+Your company network requires outbound traffic to pass through a corporate proxy	公司网络可能要求所有外网流量经过统一上游代理
+ClashCraft cannot reach proxy nodes without chaining through that upstream proxy	未接力该上游代理时，ClashCraft 无法直接连接外部节点
+No direct internet connection on the current network	当前网络无法直连公网
+Local Wi-Fi, Ethernet, or router upstream link is disconnected	Wi-Fi、网线或路由器上游链路可能已断开
+Current firewall blocks direct outbound HTTPS (port 443)	当前网络防火墙可能拦截了直连 HTTPS（443 端口）
+Check your router/Wi-Fi connection or try switching to a mobile hotspot	请检查 Wi-Fi/路由器状态，或切换手机热点测试
+Current node is set to REJECT	当前策略组选中了 REJECT（拒绝连接）
+Switch to an available proxy node or DIRECT	请切换到其他可用节点或 DIRECT
+Routing mode is set to Direct (traffic bypasses proxy)	当前路由模式为「直连」，流量不会经过代理
+Switch routing mode back to Rule or Global	请将路由模式切换回「规则」或「全局」
+Neither System Proxy nor TUN mode is enabled	系统代理与 TUN 模式均未开启
+Enable System Proxy or TUN mode on the Overview page	请在「概览」页开启系统代理或 TUN 模式
+Apps will bypass ClashCraft unless configured with a manual proxy	未开启时，除非应用手动配置了代理，否则不会走 ClashCraft
+UDP proxy nodes failed while TCP nodes work	UDP 协议节点失败，但 TCP 节点可正常连通
+Switch to a working TCP node	建议切换为可连通的 TCP 协议节点
+Current network likely blocks or throttles UDP traffic (Hysteria2/TUIC)	当前网络很可能拦截或限速了 UDP 流量（如 Hysteria2 / TUIC）
+Non-443 ports timed out while port 443 nodes work	非常规端口节点超时，但 443 端口节点可正常连通
+Switch to a node running on port 443	建议切换至使用 443 端口的节点
+Corporate or campus firewall likely restricts outbound ports to 80/443	公司或校园网防火墙很可能仅放行了 80 / 443 出站端口
+Current node timed out while other nodes are healthy	当前节点超时，同组其他节点可正常使用
+Switch to the fastest available node	建议一键切换至最快的可用节点
+The selected node may be temporarily offline, overloaded, or rate-limited	该节点可能临时下线、过载或被限速
+Direct HTTPS failed TLS verification (possible SSL inspection)	直连 HTTPS 证书校验失败（疑似企业 TLS 审计）
+Test on a mobile hotspot to confirm whether the current network intercepts TLS	建议切换手机热点重试，以确认是否为当前网络拦截 TLS
+Corporate firewall may be performing HTTPS/SSL inspection	公司防火墙可能在出口执行 HTTPS/SSL 解密审计
+Local system time or root certificates may be outdated	本机系统时间或受信任根证书可能已过期
+Node ports are reachable but proxy handshake timed out	节点端口 TCP 可达，但代理握手或测速超时
+Update the subscription to fetch the latest node credentials	请尝试更新订阅以拉取最新节点密码/配置
+If still failing, test on a mobile hotspot	若仍失败，建议切换手机热点交叉验证
+Node password, UUID, or port changed on the provider side	服务商可能变更了节点密码、UUID 或协议配置
+Provider upstream gateway is temporarily down	节点服务商的上游出口可能暂时故障
+Current network DPI drops traffic after initial TCP handshake	当前网络 DPI 可能在 TCP 握手后丢弃了代理流量
+Direct internet works, but all tested nodes timed out	直连公网正常，但所有抽样节点均超时
+Switch to a mobile hotspot and re-run: if it works, the current network is blocking proxy traffic	请切手机热点重新检测：若立刻恢复，则为当前网络限制代理流量
+Try updating the subscription	也可尝试更新订阅确认节点是否已变更
+Current network firewall blocks proxy ports or overseas IPs	当前网络防火墙可能拦截了代理端口或境外 IP
+Subscription service is experiencing an outage or account restriction	订阅服务可能整体故障或账号受限
+Direct internet baseline latency is high	直连公网的基础延迟本身偏高
+Check Wi-Fi signal strength or pause heavy downloads on the local network	请检查 Wi-Fi 信号或暂停局域网内的大流量下载
+Local Wi-Fi interference or congested router/LAN	本地 Wi-Fi 干扰或路由器/局域网拥塞
+ISP or corporate bandwidth throttling	运营商或公司网络存在带宽限速/抖动
+Current node is slow; a faster node is available	当前节点延迟偏高，同组存在明显更快的节点
+Switch to the faster node	建议切换至更快的节点
+The selected node is congested or taking a longer route	当前节点可能较为拥挤或线路绕行
+Proxy latency is very high	当前代理延迟很高
+Proxy latency is slightly elevated	当前代理延迟略高
+Try a geographically closer region (e.g. HK/JP/SG)	建议尝试地理距离更近的地区节点（如香港/日本/新加坡）
+Peak-hour congestion on international transit links	晚高峰国际出口链路可能拥塞
+Selected node region is physically distant	所选节点物理距离较远
+Network and active proxy node look healthy	本机网络与当前代理节点状态正常

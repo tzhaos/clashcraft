@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clashcraft_core::{
-    ClashApiClient, CustomRule, ProfileStore, ProxyMode, SystemProxyController,
+    ClashApiClient, CustomRule, DiagnosisInput, ProfileStore, ProxyMode, SystemProxyController,
     clear_runtime_state, clear_stale_loopback_proxy, default_clash_data_dir,
     generate_minimal_fallback_yaml, get_live_system_proxy, is_loopback_proxy_server,
     load_runtime_state, load_settings_from_dir, probe_exit_ip, save_runtime_state,
@@ -377,6 +377,37 @@ pub fn probe_exit_ip_json() -> Result<Value, String> {
         "isp": info.isp,
         "latency_ms": info.latency_ms,
     }))
+}
+
+pub fn diagnose_network() -> Result<Value, String> {
+    let dir = default_clash_data_dir();
+    let settings = load_settings_from_dir(&dir);
+    let rt = load_runtime_state(&dir);
+    let store = ProfileStore::new(dir);
+    let profiles = store.list().unwrap_or_default();
+    let active_profile = settings
+        .active_profile_id
+        .as_deref()
+        .and_then(|id| profiles.into_iter().find(|p| p.id == id));
+    let profile_yaml_path = active_profile
+        .as_ref()
+        .map(|p| store.profile_yaml_path(&p.file_name));
+    let (controller_addr, controller_secret) = match rt {
+        Some(r) if r.running && !r.controller_addr.is_empty() => (Some(r.controller_addr), r.secret),
+        _ => (None, String::new()),
+    };
+    let input = DiagnosisInput {
+        settings,
+        controller_addr,
+        controller_secret,
+        active_profile,
+        profile_yaml_path,
+        primary_group: None,
+        tun_verified: None,
+        skip_os_proxy: false,
+    };
+    let report = clashcraft_core::run_network_diagnosis(&input);
+    serde_json::to_value(report).map_err(|e| e.to_string())
 }
 
 pub fn repair_proxy() -> Result<Value, String> {

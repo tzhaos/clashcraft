@@ -70,6 +70,16 @@ pub fn tr(key: &'static str) -> &'static str {
     }
 }
 
+/// Translates a runtime-owned English catalog key (e.g. from `clashcraft-core` diagnostics).
+#[must_use]
+pub fn tr_dyn(key: &str) -> &str {
+    if is_zh() {
+        ZH_MAP.get(key).copied().unwrap_or(key)
+    } else {
+        key
+    }
+}
+
 /// Translates a template string containing `{name}` placeholders.
 #[must_use]
 pub fn tr_fmt(key: &'static str, args: &[(&str, &dyn std::fmt::Display)]) -> String {
