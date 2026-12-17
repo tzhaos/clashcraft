@@ -8,12 +8,13 @@ use clashcraft_core::validate_latency_test_url;
 use clashcraft_tray::TunServiceStatus;
 use egui::{Align, Frame, Layout, Margin, ScrollArea, Ui, Vec2};
 
-use crate::fonts::ui_font;
+use crate::fonts::{mono_font, ui_font};
 use crate::i18n::{set_language_code, tr};
-use crate::session::ClashPanelHost;
+use crate::session::{AppUpdateState, ClashPanelHost};
 use crate::swift_kit::{
-    SwiftButtonStyle, swift_button, swift_form_row, swift_grouped_card, swift_popup_picker,
-    swift_section_header, swift_segmented, swift_text_field, swift_toggle,
+    SwiftButtonStyle, paint_swift_progress_bar, paint_swift_spinner, swift_button, swift_form_row,
+    swift_grouped_card, swift_popup_picker, swift_section_header, swift_segmented,
+    swift_text_field, swift_toggle,
 };
 use crate::views::{FilePickTarget, open_folder_in_explorer, trigger_async_file_pick};
 use crate::xcode_theme::XcodeTheme;
@@ -329,6 +330,14 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
                         });
                     });
 
+                    ui.add_space(16.0);
+
+                    // 4. About & Software Update
+                    swift_section_header(ui, tr("About"), theme);
+                    swift_grouped_card(ui, card_w, theme, |ui, w| {
+                        render_update_row(ui, w, host, theme);
+                    });
+
                     let _ = (Align::Center, Layout::default(), Vec2::ZERO, Frame::NONE, Margin::ZERO);
                 });
             });
@@ -336,6 +345,127 @@ pub fn show_settings_view(ui: &mut Ui, host: &mut ClashPanelHost, theme: &XcodeT
         });
 
     theme_changed
+}
+
+fn render_update_row(ui: &mut egui::Ui, w: f32, host: &mut ClashPanelHost, theme: &XcodeTheme) {
+    let state = host.update_state.clone();
+    let ver_label = format!("ClashCraft v{}", env!("CARGO_PKG_VERSION"));
+    let mut do_check = false;
+    let mut do_download = false;
+    let mut do_cancel = false;
+    let mut do_install = false;
+
+    swift_form_row(ui, w, &ver_label, None, false, theme, |ui| match &state {
+        AppUpdateState::Idle | AppUpdateState::UpToDate | AppUpdateState::Error(_) => {
+            if swift_button(
+                ui,
+                tr("Check for Updates"),
+                SwiftButtonStyle::Bordered,
+                None,
+                76.0,
+                !host.is_isolated(),
+                theme,
+            ) {
+                do_check = true;
+            }
+            if matches!(state, AppUpdateState::UpToDate) {
+                ui.label(
+                    egui::RichText::new(tr("Up to date"))
+                        .font(ui_font(12.0))
+                        .color(theme.ok_text),
+                );
+            } else if matches!(state, AppUpdateState::Error(_)) {
+                ui.label(
+                    egui::RichText::new(tr("Check failed"))
+                        .font(ui_font(12.0))
+                        .color(theme.danger_text),
+                );
+            }
+        }
+        AppUpdateState::Checking => {
+            let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+            paint_swift_spinner(ui, ui.painter(), sr.center(), 5.5, theme.accent);
+            ui.label(
+                egui::RichText::new(tr("Checking updates..."))
+                    .font(ui_font(12.0))
+                    .color(theme.secondary_label),
+            );
+        }
+        AppUpdateState::Available(info) => {
+            if swift_button(
+                ui,
+                tr("Download Update"),
+                SwiftButtonStyle::Prominent,
+                None,
+                82.0,
+                !host.is_isolated(),
+                theme,
+            ) {
+                do_download = true;
+            }
+            ui.label(
+                egui::RichText::new(format!("v{}", info.version))
+                    .font(mono_font(12.0))
+                    .color(theme.accent),
+            );
+        }
+        AppUpdateState::Downloading {
+            downloaded, total, ..
+        } => {
+            if swift_button(
+                ui,
+                tr("Cancel"),
+                SwiftButtonStyle::Bordered,
+                None,
+                54.0,
+                true,
+                theme,
+            ) {
+                do_cancel = true;
+            }
+            let frac = if *total > 0 {
+                (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let pct = (frac * 100.0).round() as u32;
+            ui.label(
+                egui::RichText::new(format!("{pct}%"))
+                    .font(mono_font(12.0))
+                    .color(theme.secondary_label),
+            );
+            let (bar_r, _) = ui.allocate_exact_size(Vec2::new(72.0, 4.0), egui::Sense::hover());
+            paint_swift_progress_bar(ui, ui.painter(), bar_r, Some(frac), theme);
+        }
+        AppUpdateState::ReadyToInstall { info, .. } => {
+            if swift_button(
+                ui,
+                tr("Install Now"),
+                SwiftButtonStyle::Prominent,
+                None,
+                78.0,
+                !host.is_isolated(),
+                theme,
+            ) {
+                do_install = true;
+            }
+            ui.label(
+                egui::RichText::new(format!("v{} · {}", info.version, tr("Update ready")))
+                    .font(ui_font(12.0))
+                    .color(theme.ok_text),
+            );
+        }
+    });
+
+    if do_check {
+        host.check_for_updates(false);
+    } else if do_download {
+        host.download_available_update();
+    } else if do_cancel {
+        host.cancel_update_download();
+    } else if do_install {
+        host.install_downloaded_update();
+    }
 }
 
 fn geo_database_month_label(host: &ClashPanelHost) -> Option<String> {

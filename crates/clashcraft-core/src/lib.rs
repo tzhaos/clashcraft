@@ -28,6 +28,7 @@ pub mod runtime_state;
 pub mod service_ipc;
 pub mod subscriptions;
 pub mod system_proxy;
+pub mod updater;
 pub mod ws_stream;
 
 pub use api_client::{
@@ -70,5 +71,11 @@ pub use subscriptions::{
 pub use system_proxy::{
     SystemProxyController, clear_stale_loopback_proxy, get_live_system_proxy,
     is_loopback_proxy_server, wait_for_local_port,
+};
+pub use updater::{
+    CHECKSUMS_ASSET_NAME, GITHUB_RELEASES_API, GITHUB_RELEASES_PAGE, ReleaseUpdateInfo,
+    SETUP_ASSET_NAME, UpdateCheckResult, check_github_release, compute_file_sha256,
+    download_verified_installer, is_allowed_release_url, is_newer_version, parse_semver,
+    parse_sha256_for_asset,
 };
 pub use ws_stream::{WsStreamConfig, stream_ws_text_frames};

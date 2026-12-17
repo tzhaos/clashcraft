@@ -49,6 +49,8 @@ pub struct InstallerLaunchOptions {
     pub payload_override: Option<PathBuf>,
     pub initial_install_dir: Option<PathBuf>,
     pub uninstall_mode: bool,
+    pub auto_update: bool,
+    pub portable_update: bool,
     pub isolated: bool,
 }
 
@@ -67,6 +69,8 @@ impl InstallerLaunchOptions {
             };
             match s {
                 "--uninstall" => opts.uninstall_mode = true,
+                "--auto-update" => opts.auto_update = true,
+                "--portable-update" => opts.portable_update = true,
                 "--isolated" => opts.isolated = true,
                 "--exe" | "--payload" => {
                     if let Some(next) = args.get(idx + 1) {
@@ -145,7 +149,10 @@ pub struct InstallerSession {
     pub launch_on_finish: bool,
     pub remove_user_data: bool,
     pub browse_pending: bool,
+    pub auto_update: bool,
+    pub portable_update: bool,
     pub isolated: bool,
+    auto_started: bool,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 }
@@ -189,7 +196,10 @@ impl InstallerSession {
             launch_on_finish: true,
             remove_user_data: false,
             browse_pending: false,
+            auto_update: opts.auto_update && !opts.uninstall_mode,
+            portable_update: opts.portable_update,
             isolated: opts.isolated,
+            auto_started: false,
             tx,
             rx,
         }
@@ -345,6 +355,7 @@ impl InstallerSession {
             launch_at_signin: self.launch_at_signin,
             install_tun_service: self.install_tun_service,
             register_clash_scheme: self.register_clash_scheme,
+            portable_update: self.portable_update,
         };
         let tx = self.tx.clone();
         let ctx_cl = ctx.clone();
@@ -560,6 +571,7 @@ struct InstallFlags {
     launch_at_signin: bool,
     install_tun_service: bool,
     register_clash_scheme: bool,
+    portable_update: bool,
 }
 
 fn run_direct_install_job(
@@ -581,7 +593,9 @@ fn run_direct_install_job(
         (target_dir.join("clashcraft.exe"), size)
     } else {
         let pair = deploy_verified_exe_to_dir(source, target_dir)?;
-        if let Ok(cur_exe) = std::env::current_exe() {
+        if !flags.portable_update
+            && let Ok(cur_exe) = std::env::current_exe()
+        {
             let _ = deploy_clean_uninstaller_stub(&cur_exe, target_dir);
         }
         pair
@@ -590,6 +604,10 @@ fn run_direct_install_job(
     // elevated worker terminated an old `Program Files` instance, this user's HKCU WinINet proxy
     // is guaranteed clean before launching the upgraded binary.
     clear_user_stale_proxy_state();
+    if flags.portable_update {
+        emit_phase(notify, "Deploying ClashCraft binaries...", 0.96);
+        return Ok(());
+    }
     let uninst_exe = target_dir.join(UNINSTALLER_EXE_NAME);
 
     emit_phase(
@@ -885,7 +903,26 @@ impl eframe::App for SetupEframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ensure_fonts_installed(&ctx);
+        if self.session.auto_update && !self.session.auto_started {
+            self.session.auto_started = true;
+            self.session.begin_install(&ctx);
+        }
         self.session.poll();
+        if self.session.auto_update
+            && matches!(
+                self.session.stage,
+                InstallerStage::Completed {
+                    is_uninstall: false,
+                    ..
+                }
+            )
+        {
+            if !self.session.isolated {
+                self.session.spawn_installed_clashcraft();
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
         let is_dark = ctx.theme() == egui::Theme::Dark;
         apply_crisp_text_options(&ctx, is_dark);
         let theme = XcodeTheme::new(is_dark);

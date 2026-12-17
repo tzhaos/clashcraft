@@ -222,25 +222,28 @@ pub fn show_clashcraft_workbench(
         );
     }
 
-    // 3. Right column: dedicated 44px Page Toolbar + Single Detail Canvas
+    // 3. Right column: optional 44px Page Toolbar (only on views with toolbar controls) + Detail Canvas
     let detail_rect = Rect::from_min_max(Pos2::new(sb_rect.max.x, body_rect.min.y), body_rect.max);
-    let hdr_rect = Rect::from_min_size(
-        detail_rect.min,
-        Vec2::new(detail_rect.width(), TOOLBAR_HEIGHT),
-    );
-    render_page_header(ctx, ui, hdr_rect, host, theme);
-    ui.painter().line_segment(
-        [
-            Pos2::new(hdr_rect.min.x, hdr_rect.max.y - 0.5),
-            Pos2::new(hdr_rect.max.x, hdr_rect.max.y - 0.5),
-        ],
-        Stroke::new(1.0, theme.hairline),
-    );
-
-    let canvas_rect = Rect::from_min_max(
-        Pos2::new(detail_rect.min.x, hdr_rect.max.y),
-        detail_rect.max,
-    );
+    let canvas_rect = if tab_has_toolbar(host.active_view) {
+        let hdr_rect = Rect::from_min_size(
+            detail_rect.min,
+            Vec2::new(detail_rect.width(), TOOLBAR_HEIGHT),
+        );
+        render_page_header(ctx, ui, hdr_rect, host, theme);
+        ui.painter().line_segment(
+            [
+                Pos2::new(hdr_rect.min.x, hdr_rect.max.y - 0.5),
+                Pos2::new(hdr_rect.max.x, hdr_rect.max.y - 0.5),
+            ],
+            Stroke::new(1.0, theme.hairline),
+        );
+        Rect::from_min_max(
+            Pos2::new(detail_rect.min.x, hdr_rect.max.y),
+            detail_rect.max,
+        )
+    } else {
+        detail_rect
+    };
     ui.scope_builder(UiBuilder::new().max_rect(canvas_rect), |ui| {
         match host.active_view {
             ClashViewTab::Overview => overview::show_overview_view(ui, host, theme),
@@ -329,21 +332,25 @@ fn animate_sidebar_width(ctx: &Context, id: Id, target: f32) -> f32 {
     next
 }
 
+const fn tab_has_toolbar(tab: ClashViewTab) -> bool {
+    !matches!(tab, ClashViewTab::Overview | ClashViewTab::Settings)
+}
+
 fn render_title_bar(
     ctx: &Context,
     ui: &mut Ui,
     rect: Rect,
-    host: &ClashPanelHost,
+    host: &mut ClashPanelHost,
     theme: &XcodeTheme,
     out: &mut WorkbenchShellOut,
 ) {
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, theme.sidebar_bg);
 
-    // Full drag & double-click-to-maximize zone excluding right window controls
+    // Drag & double-click-to-maximize zone excluding left sidebar toggle and right window controls
     let drag_r = Rect::from_min_max(
-        rect.min,
-        Pos2::new((rect.max.x - WIN_CTRLS_WIDTH).max(rect.min.x), rect.max.y),
+        Pos2::new(rect.min.x + 38.0, rect.min.y),
+        Pos2::new((rect.max.x - WIN_CTRLS_WIDTH).max(rect.min.x + 38.0), rect.max.y),
     );
     let drag = ui.interact(
         drag_r,
@@ -356,6 +363,24 @@ fn render_title_bar(
     if drag.double_clicked() {
         let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+    }
+
+    // Top-left: pinned sidebar toggle button (always accessible regardless of active view or sidebar state)
+    let btn_r = Rect::from_center_size(
+        Pos2::new(rect.min.x + 22.0, rect.center().y),
+        Vec2::splat(26.0),
+    );
+    let mut child = ui.new_child(UiBuilder::new().max_rect(btn_r));
+    if swift_icon_btn(
+        &mut child,
+        "tb_sb_toggle",
+        SfIcon::SidebarLeft,
+        false,
+        false,
+        true,
+        theme,
+    ) {
+        cycle_sidebar_mode(host);
     }
 
     // Center: active view title
@@ -643,25 +668,6 @@ fn render_page_header(
 
     let right_limit = rect.max.x - 16.0;
 
-    // Left: pinned sidebar toggle button in the former view-title slot
-    let sb_btn_r = Rect::from_center_size(
-        Pos2::new(rect.min.x + 26.0, rect.center().y),
-        Vec2::splat(28.0),
-    );
-    let mut sb_child = ui.new_child(UiBuilder::new().max_rect(sb_btn_r));
-    if swift_icon_btn(
-        &mut sb_child,
-        "hdr_sb_toggle",
-        SfIcon::SidebarLeft,
-        false,
-        false,
-        true,
-        theme,
-    ) {
-        cycle_sidebar_mode(host);
-    }
-    let left_after_toggle = rect.min.x + 48.0;
-
     match host.active_view {
         ClashViewTab::Overview
         | ClashViewTab::Profiles
@@ -669,12 +675,12 @@ fn render_page_header(
         | ClashViewTab::Diagnostics
         | ClashViewTab::Settings => {}
         ClashViewTab::Proxies => {
-            // [规则 | 全局 | 直连] segmented control right of sidebar toggle
+            // [规则 | 全局 | 直连] segmented control aligned above group list
             let mode_r = Rect::from_min_size(
-                Pos2::new(left_after_toggle, rect.min.y),
-                Vec2::new(156.0, rect.height()),
+                Pos2::new(rect.min.x + 12.0, rect.min.y),
+                Vec2::new(PROXY_GROUP_LIST_WIDTH - 24.0, rect.height()),
             );
-            let mut mode_end_x = left_after_toggle + 150.0;
+            let mut mode_end_x = rect.min.x + PROXY_GROUP_LIST_WIDTH;
             ui.scope_builder(UiBuilder::new().max_rect(mode_r), |ui| {
                 let inner = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let labels = [tr("Rule"), tr("Global"), tr("Direct")];
@@ -696,8 +702,8 @@ fn render_page_header(
                     mode_end_x = inner.response.rect.max.x;
                 }
             });
-            // Selected group title aligned cleanly without overlapping segmented control or search
-            let title_x = (mode_end_x + 14.0).max(rect.min.x + PROXY_GROUP_LIST_WIDTH + 16.0);
+            // Selected group title aligned with node grid
+            let title_x = (mode_end_x + 16.0).max(rect.min.x + PROXY_GROUP_LIST_WIDTH + 16.0);
             let title_max_w = (right_limit - 312.0 - title_x).max(60.0);
             let gname = host
                 .primary_group()
@@ -707,7 +713,7 @@ fn render_page_header(
         }
         ClashViewTab::Rules => {
             let seg_r = Rect::from_min_size(
-                Pos2::new(left_after_toggle, rect.min.y),
+                Pos2::new(rect.min.x + 18.0, rect.min.y),
                 Vec2::new(220.0, rect.height()),
             );
             ui.scope_builder(UiBuilder::new().max_rect(seg_r), |ui| {
@@ -732,7 +738,7 @@ fn render_page_header(
         }
         ClashViewTab::Logs => {
             let seg_r = Rect::from_min_size(
-                Pos2::new(left_after_toggle, rect.min.y),
+                Pos2::new(rect.min.x + 18.0, rect.min.y),
                 Vec2::new(240.0, rect.height()),
             );
             ui.scope_builder(UiBuilder::new().max_rect(seg_r), |ui| {
@@ -759,8 +765,8 @@ fn render_page_header(
 
     // Right action slot (right-to-left)
     let act_min_x = match host.active_view {
-        ClashViewTab::Proxies | ClashViewTab::Rules | ClashViewTab::Logs => rect.min.x + 260.0,
-        _ => rect.min.x + 56.0,
+        ClashViewTab::Proxies | ClashViewTab::Rules | ClashViewTab::Logs => rect.min.x + 240.0,
+        _ => rect.min.x + 16.0,
     };
     let act_r = Rect::from_min_max(
         Pos2::new(act_min_x, rect.min.y),

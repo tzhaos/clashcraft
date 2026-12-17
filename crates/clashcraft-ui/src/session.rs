@@ -20,16 +20,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clashcraft_core::{
     ClashApiClient, ClashCoreManager, ClashRuntimeState, ClashSettings, ConnectionsSnapshot,
     CoreConfigsSummary, CoreProbeResult, CoreRunningInfo, CoreState, CustomRule, DiagnosisInput,
-    DiagnosisReport, ExitIpInfo, LogEntry, LogLevel, ProfileEntry, ProfileStore, ProxiesSnapshot,
-    ProxyMode, RepairAction, RuleItem, SystemProxyController, TrafficSample, WsStreamConfig,
-    clear_runtime_state, clear_stale_loopback_proxy,
-    client_probe_service, client_service_start_core, client_service_stop_core,
-    default_clash_data_dir, default_windows_proxy_bypass, discover_existing_core,
+    DiagnosisReport, ExitIpInfo, GITHUB_RELEASES_PAGE, LogEntry, LogLevel, ProfileEntry,
+    ProfileStore, ProxiesSnapshot, ProxyMode, ReleaseUpdateInfo, RepairAction, RuleItem,
+    SystemProxyController, TrafficSample, UpdateCheckResult, WsStreamConfig, check_github_release,
+    clear_runtime_state, clear_stale_loopback_proxy, client_probe_service,
+    client_service_start_core, client_service_stop_core, default_clash_data_dir,
+    default_windows_proxy_bypass, discover_existing_core, download_verified_installer,
     generate_minimal_fallback_yaml, import_local_core, import_local_yaml_profile,
-    import_remote_profile, load_runtime_state, load_settings_from_dir, managed_core_path,
-    parse_clash_deep_link, probe_core_binary, probe_exit_ip, save_runtime_state,
-    save_settings_to_dir, stream_ws_text_frames, synthesize_runtime_yaml, update_geodata_files,
-    update_remote_profile, validate_latency_test_url, wait_for_local_port,
+    import_remote_profile, is_portable_mode, load_runtime_state, load_settings_from_dir,
+    managed_core_path, parse_clash_deep_link, probe_core_binary, probe_exit_ip,
+    save_runtime_state, save_settings_to_dir, stream_ws_text_frames, synthesize_runtime_yaml,
+    update_geodata_files, update_remote_profile, validate_latency_test_url, wait_for_local_port,
 };
 use clashcraft_tray::TunServiceStatus;
 use parking_lot::Mutex;
@@ -230,6 +231,41 @@ impl ClashViewTab {
     }
 }
 
+/// In-app GitHub Releases updater state displayed in Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AppUpdateState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(ReleaseUpdateInfo),
+    Downloading {
+        info: ReleaseUpdateInfo,
+        downloaded: u64,
+        total: u64,
+    },
+    ReadyToInstall {
+        info: ReleaseUpdateInfo,
+        installer_path: PathBuf,
+    },
+    Error(String),
+}
+
+enum UpdateEvent {
+    Checked {
+        silent: bool,
+        result: Result<UpdateCheckResult, String>,
+    },
+    Progress {
+        downloaded: u64,
+        total: u64,
+    },
+    Downloaded {
+        info: ReleaseUpdateInfo,
+        result: Result<PathBuf, String>,
+    },
+}
+
 enum ClashEvent {
     CoreProbed(Option<CoreProbeResult>),
     CoreInstalled(Result<CoreProbeResult, String>),
@@ -284,6 +320,7 @@ enum ClashEvent {
         epoch: u64,
         report: DiagnosisReport,
     },
+    Update(UpdateEvent),
     Notice {
         text: String,
         is_error: bool,
@@ -359,6 +396,10 @@ pub struct ClashPanelHost {
     pub diagnosis_live_checks: Vec<clashcraft_core::DiagnosisCheck>,
     pub diagnosis_report: Option<DiagnosisReport>,
     diagnosis_epoch: u64,
+    pub update_state: AppUpdateState,
+    update_cancel: Option<Arc<AtomicBool>>,
+    startup_update_checked: bool,
+    initialized_at: Option<web_time::Instant>,
     pub add_sub_dialog: Option<AddSubscriptionDialogState>,
     pub edit_profile_dialog: Option<EditProfileDialogState>,
     pub edit_rule_dialog: Option<EditRuleDialogState>,
@@ -449,6 +490,10 @@ impl ClashPanelHost {
             diagnosis_live_checks: Vec::new(),
             diagnosis_report: None,
             diagnosis_epoch: 0,
+            update_state: AppUpdateState::Idle,
+            update_cancel: None,
+            startup_update_checked: false,
+            initialized_at: None,
             add_sub_dialog: None,
             edit_profile_dialog: None,
             edit_rule_dialog: None,
@@ -520,6 +565,7 @@ impl ClashPanelHost {
             return;
         }
         self.initialized = true;
+        self.initialized_at = Some(web_time::Instant::now());
         if self.isolated {
             return;
         }
@@ -634,7 +680,138 @@ impl ClashPanelHost {
         }
         self.maybe_reconcile_system_proxy(tab_visible);
         self.maybe_schedule_auto_subscription_update();
+        self.maybe_check_startup_update();
         self.sync_ws_streams(tab_visible);
+    }
+
+    fn maybe_check_startup_update(&mut self) {
+        if self.isolated || self.startup_update_checked {
+            return;
+        }
+        let Some(t0) = self.initialized_at else {
+            return;
+        };
+        if t0.elapsed().as_secs() < 10 {
+            return;
+        }
+        self.startup_update_checked = true;
+        self.check_for_updates(true);
+    }
+
+    /// Queries GitHub Releases (`tzhaos/clashcraft`) off-thread for a newer version.
+    pub fn check_for_updates(&mut self, silent: bool) {
+        if self.isolated
+            || matches!(
+                self.update_state,
+                AppUpdateState::Checking | AppUpdateState::Downloading { .. }
+            )
+        {
+            return;
+        }
+        if !silent {
+            self.update_state = AppUpdateState::Checking;
+        }
+        let proxy_port = self.is_core_running().then_some(self.settings.mixed_port);
+        let current = env!("CARGO_PKG_VERSION").to_owned();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let result = check_github_release(&current, proxy_port);
+            let _ = tx.send(ClashEvent::Update(UpdateEvent::Checked { silent, result }));
+            wake(&waker);
+        });
+    }
+
+    /// Downloads and SHA-256 verifies the latest release setup binary off-thread.
+    pub fn download_available_update(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let info = match &self.update_state {
+            AppUpdateState::Available(info) => info.clone(),
+            _ => return,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(Arc::clone(&cancel));
+        let total = info.asset_size;
+        self.update_state = AppUpdateState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total,
+        };
+        let updates_dir = self.data_dir.join("updates");
+        let proxy_port = self.is_core_running().then_some(self.settings.mixed_port);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        thread::spawn(move || {
+            let tx_p = tx.clone();
+            let waker_p = Arc::clone(&waker);
+            let result = download_verified_installer(
+                &info,
+                &updates_dir,
+                proxy_port,
+                &cancel,
+                move |downloaded, total| {
+                    let _ = tx_p.send(ClashEvent::Update(UpdateEvent::Progress {
+                        downloaded,
+                        total,
+                    }));
+                    wake(&waker_p);
+                },
+            );
+            let _ = tx.send(ClashEvent::Update(UpdateEvent::Downloaded { info, result }));
+            wake(&waker);
+        });
+    }
+
+    /// Cancels an active in-app update download.
+    pub fn cancel_update_download(&mut self) {
+        if let Some(flag) = self.update_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if let AppUpdateState::Downloading { info, .. } = self.update_state.clone() {
+            self.update_state = AppUpdateState::Available(info);
+        }
+    }
+
+    /// Launches the verified downloaded setup installer in seamless `--auto-update` mode.
+    pub fn install_downloaded_update(&mut self) {
+        if self.isolated {
+            return;
+        }
+        let installer_path = match &self.update_state {
+            AppUpdateState::ReadyToInstall { installer_path, .. } => installer_path.clone(),
+            _ => return,
+        };
+        if !installer_path.is_file() {
+            self.update_state = AppUpdateState::Error("Installer file missing".to_owned());
+            return;
+        }
+        let mut args = String::from("--auto-update");
+        if is_portable_mode() {
+            args.push_str(" --portable-update");
+        }
+        if let Ok(cur_exe) = std::env::current_exe()
+            && let Some(dir) = cur_exe.parent()
+        {
+            let dir_s = dir.to_string_lossy().replace('"', "");
+            args.push_str(&format!(" --install-dir \"{dir_s}\""));
+        }
+        let exe_s = installer_path.to_string_lossy().into_owned();
+        if let Err(err) = craft_win_shell::native_shell_execute("open", &exe_s, Some(&args), None) {
+            self.push_error(format!("Launch updater: {err}"));
+        }
+    }
+
+    /// Opens the GitHub Releases page in the default browser.
+    pub fn open_releases_page(&self) {
+        let url = match &self.update_state {
+            AppUpdateState::Available(info)
+            | AppUpdateState::Downloading { info, .. }
+            | AppUpdateState::ReadyToInstall { info, .. } => info.html_url.as_str(),
+            _ => GITHUB_RELEASES_PAGE,
+        };
+        let _ = craft_win_shell::native_shell_execute("open", url, None, None);
     }
 
     fn maybe_reconcile_system_proxy(&mut self, tab_visible: bool) {
@@ -2296,6 +2473,9 @@ impl ClashPanelHost {
             ClashEvent::DiagnosisFinished { epoch, report } => {
                 self.apply_diagnosis_finished(epoch, report);
             }
+            ClashEvent::Update(ev) => {
+                self.apply_update_event(ev);
+            }
             ClashEvent::Notice { text, is_error } => {
                 self.busy_label = None;
                 if is_error {
@@ -2331,6 +2511,73 @@ impl ClashPanelHost {
             self.diagnosis_running = false;
             self.diagnosis_live_checks.clear();
             self.diagnosis_report = Some(report);
+        }
+    }
+
+    fn apply_update_event(&mut self, ev: UpdateEvent) {
+        match ev {
+            UpdateEvent::Checked { silent, result } => match result {
+                Ok(UpdateCheckResult::Available(info)) => {
+                    let ver = info.version.clone();
+                    self.update_state = AppUpdateState::Available(info);
+                    self.push_toast(
+                        ToastTone::Info,
+                        Some("app_update"),
+                        crate::i18n::tr_fmt("New version available: v{ver}", &[("ver", &ver)]),
+                    );
+                }
+                Ok(UpdateCheckResult::UpToDate { .. }) => {
+                    if !silent {
+                        self.update_state = AppUpdateState::UpToDate;
+                        self.push_toast(
+                            ToastTone::Success,
+                            Some("app_update"),
+                            crate::i18n::tr("Up to date").to_owned(),
+                        );
+                    }
+                }
+                Err(err) => {
+                    if !silent {
+                        self.update_state = AppUpdateState::Error(err.clone());
+                        self.push_error(err);
+                    }
+                }
+            },
+            UpdateEvent::Progress { downloaded, total } => {
+                if let AppUpdateState::Downloading {
+                    downloaded: ref mut d,
+                    total: ref mut t,
+                    ..
+                } = self.update_state
+                {
+                    *d = downloaded;
+                    *t = total;
+                }
+            }
+            UpdateEvent::Downloaded { info, result } => {
+                self.update_cancel = None;
+                match result {
+                    Ok(installer_path) => {
+                        self.update_state = AppUpdateState::ReadyToInstall {
+                            info,
+                            installer_path,
+                        };
+                        self.push_toast(
+                            ToastTone::Success,
+                            Some("app_update"),
+                            crate::i18n::tr("Update ready").to_owned(),
+                        );
+                    }
+                    Err(err) => {
+                        if err == "Download canceled" {
+                            self.update_state = AppUpdateState::Available(info);
+                        } else {
+                            self.update_state = AppUpdateState::Error(err.clone());
+                            self.push_error(err);
+                        }
+                    }
+                }
+            }
         }
     }
 
